@@ -1885,3 +1885,10 @@ void director_poll(tank_t *t) {
     (void)t;
 #endif
 }
+
+/* The BLE companion bridge's entry (Task A3): one console line, the exact
+ * path a serial line takes (run()). TANK TASK ONLY — the same task that
+ * calls director_poll; `line` is mutated in place (run() tokenizes it). */
+void director_command(tank_t *t, char *line) {
+    run(t, line);
+}

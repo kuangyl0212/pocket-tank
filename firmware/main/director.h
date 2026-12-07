@@ -8,6 +8,7 @@
 void director_init(void);
 void director_early(void);       /* the top of app_main: the console + Improv answered through the boot (the installer page's 1.5 s) */
 void director_poll(tank_t *t);   /* once per frame, from the tank task; t = NULL in update mode (wifi / ota commands only) */
+void director_command(tank_t *t, char *line);   /* the BLE bridge's entry: one console line, the exact path serial takes. TANK TASK ONLY — the task that calls director_poll (run() is not reentrant). `line` is mutated in place */
 /* Improv with the radio: provisioning mode right after an install (update_mode.c provision_mode_run) */
 void device_provision_request(void);   /* main.c: save, restart into provisioning mode (the page asked a running tank for the networks) */
 void director_provision_begin(void);
