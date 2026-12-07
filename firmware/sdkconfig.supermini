@@ -1,0 +1,38 @@
+# pocket-tank on the ESP32-S3 SuperMini (FH4R2) + 1.54" 240x240 ST7789
+#
+# 4 MB flash, 2 MB QUAD PSRAM: the 7.56 MB model does not fit, so this build
+# is the plain tank (no model partition, common/advisor.c's rules drive the
+# fish). Display/geometry: display_port_st7789_supermini.c + pt_screen.c.
+#
+#   idf.py -B build-supermini \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini" build
+
+# ---- flash: 4 MB, QIO ----
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_supermini.csv"
+
+# ---- PSRAM: the FH4R2's is QUAD (octal init fails on it) ----
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# ---- no OTA slot, no signing key on this build ----
+# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set
+# CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT is not set
+# CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT is not set
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set
+
+# ---- the console: no UART chip on the board, use the native USB ----
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# CONFIG_ESP_CONSOLE_UART_DEFAULT is not set
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# ---- ports ----
+CONFIG_POCKET_TANK_DISPLAY_SH8601=n
+CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI=y
+CONFIG_POCKET_TANK_TOUCH_FT3168=n
+CONFIG_POCKET_TANK_AUDIO_ES8311=n
+
+# ---- no radio: no Wi-Fi, no update page, no tank link, no internet time.
+#      (the 4 MB image has no room for the stack, and this board has no use for it)
+CONFIG_POCKET_TANK_NO_RADIO=y

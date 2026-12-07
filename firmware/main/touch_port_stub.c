@@ -19,6 +19,12 @@ bool touch_port_page_open(void) { return false; }   /* (the big screens' radio u
 float touch_port_confirm_frac(void) { return s_cf ? 1.0f : 0.0f; }
 int  touch_port_confirm_take(void) { int a = s_cf_ans; s_cf_ans = 0; return a; }
 bool touch_port_pressed_since(int64_t us) { (void)us; return false; }
+/* no glass: there is never a finger on it (link_dev.c asks every tick) */
+bool touch_port_finger(float *x, float *y) { (void)x; (void)y; return false; }
+/* and a glass that cannot be touched cannot be locked, or hint at a way back */
+void touch_port_set_touch_lock(bool on) { (void)on; }
+bool touch_port_touch_lock(void) { return false; }
+bool touch_port_lock_hint(void) { return false; }
 static bool s_set;
 bool touch_port_settings(void) { return s_set; }
 void touch_port_show_settings(bool on) { s_set = on; }

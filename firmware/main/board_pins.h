@@ -178,3 +178,26 @@
 #define B_PIN_TP_RST      40
 #define B_PIN_I2S_MCLK    42
 #endif
+
+/* ---- ESP32-S3 SuperMini (ESP32-S3FH4R2: 4 MB flash, 2 MB QUAD PSRAM) ----
+ * A 1.54in 240x240 ST7789 over plain SPI (display_port_st7789_supermini.c).
+ * Wiring from the PocketReef-V30 SuperMini doc: SCLK 12, MOSI 11, RST 8,
+ * DC 9, CS 10; BL tied to 3V3 (always on). Left side PIN1..PIN7 are free
+ * for a touch panel's I2C (5/6) and its reset (7); GPIO0 is BOOT.
+ * No PMIC, no IMU, no codec, no RTC chip, no IO expander, no SD. */
+#ifdef CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI
+#define SM_PIN_LCD_SCLK   12
+#define SM_PIN_LCD_MOSI   11
+#define SM_PIN_LCD_RST     8
+#define SM_PIN_LCD_DC      9
+#define SM_PIN_LCD_CS     10
+#define SM_PIN_LCD_BL     -1        /* 3V3: no dimming line */
+#define SM_PANEL_GAP_X     0
+#define SM_PANEL_GAP_Y     0        /* 240x240 modules: 0; a 240x320 RAM panel may want 80 */
+#define SM_PANEL_PCLK_HZ  (80 * 1000 * 1000)
+#define SM_PIN_I2C_SDA     5        /* optional CST816 / FT6236 touch */
+#define SM_PIN_I2C_SCL     6
+#define SM_PIN_TP_RST      7
+#define SM_PIN_TP_INT      1
+#define SM_PIN_BAT_ADC     2        /* optional divider, ADC1_CH1 */
+#endif

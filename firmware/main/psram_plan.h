@@ -30,4 +30,15 @@
 
 #define PLAN_PSRAM_MIN_FREE_AFTER (1u * 1024 * 1024)              /* headroom we insist on (QEMU has 4 MB) */
 
+#if CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI
+/* 2 MB PSRAM, and no model (4 MB flash cannot hold it): the frames and the
+ * scene only — no KV cache, no prefill buffers, a quarter of the headroom */
+#undef  PLAN_KV_BYTES
+#define PLAN_KV_BYTES 0
+#undef  PLAN_ACT_BYTES
+#define PLAN_ACT_BYTES 0
+#undef  PLAN_PSRAM_MIN_FREE_AFTER
+#define PLAN_PSRAM_MIN_FREE_AFTER (256u * 1024)
+#endif
+
 #endif

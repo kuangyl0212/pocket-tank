@@ -111,7 +111,7 @@ static int s_dt_n60, s_dt_n100;        /* ... and how many took over 60 / 100 ms
 #define PWR_SENSE ((gpio_num_t)board_pwr_sense_pin())   /* the round board and the watch: a line that is high while the PWR key is down */
 static bool pwr_sensed(void) { return board_pwr_sense_pin() >= 0; }
 static bool pwr_sense_down(void) { return pwr_sensed() && gpio_get_level(PWR_SENSE); }
-#if CONFIG_POCKET_TANK_DISPLAY_SH8601 || CONFIG_POCKET_TANK_DISPLAY_JD9365
+#if CONFIG_POCKET_TANK_DISPLAY_SH8601 || CONFIG_POCKET_TANK_DISPLAY_JD9365 || CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI
 extern i2c_master_bus_handle_t board_i2c_bus(void);
 #else
 static i2c_master_bus_handle_t board_i2c_bus(void) { return NULL; }
@@ -2660,7 +2660,10 @@ static void tank_task(void *arg) {
                                                               snapshot (BOOT twice: s_shelf_want, this frame) nor the locked glass */
                 if (xt_notice_up()) render_xt_notice(fb[cur], TANK_W);
             }
-            else if (!page) { render_tank(&tank, fb[cur], TANK_W); if (s_ob_core1 && !s_ob_owed && octopus_async_prep()) { s_ob_owed = true; xSemaphoreGive(s_ob_go); } }
+            else if (!page) { { static bool once; if (!once) { once = true; int as = 0;
+                for (int i = 0; i < ALGAE_CELLS; i++) as += tank.algae[i];
+                ESP_LOGW(TAG, "STATE bg_now=%d night=%d algae_sum=%d clock=%.0f fish=%d", tank.bg_now, (int)tank.night, as, tank.clock, (int)tank.n_fish); } }
+                render_tank(&tank, fb[cur], TANK_W); if (s_ob_core1 && !s_ob_owed && octopus_async_prep()) { s_ob_owed = true; xSemaphoreGive(s_ob_go); } }
             if (s_shelf_want && !page && !loading) {                       /* BOOT twice: this frame's tank is the NOW slot's picture, the page from the next */
                 int tw, th; render_shelf_thumb_size(&tw, &th);
                 if (!s_shelf_thumb) s_shelf_thumb = heap_caps_malloc((size_t)tw * th * 2, MALLOC_CAP_SPIRAM);

@@ -1,4 +1,11 @@
 menu "pocket-tank"
+    config POCKET_TANK_DISPLAY_ST7789_SUPERMINI
+        bool "Drive a 1.54in 240x240 ST7789 on an ESP32-S3 SuperMini (SPI)"
+        default n
+        help
+            The 4 MB / 2 MB board: the tank's 448x368 frame fitted to the
+            square glass (pt_screen.c), no model partition. Build with
+            SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini".
     config POCKET_TANK_DISPLAY_SH8601
         bool "Drive the Waveshare 1.8in AMOLED (SH8601 / CO5300 over QSPI)"
         default n
