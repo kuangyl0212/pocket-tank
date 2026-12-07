@@ -44,7 +44,11 @@ if(CONFIG_POCKET_TANK_ROUND)
 endif()
 # the frame in the panel's byte order on every board (2026-10-23, render.h PT_FB_SWAP): the SPI DMA
 # sends it straight from PSRAM on the flush task; the sim builds without it (its pixel tests)
-if(NOT CONFIG_POCKET_TANK_P4)   # (the big screens: the PPA turns a frame in the chip's own byte order)
+# (the SuperMini's ST7789 port resamples every panel pixel itself (pt_sample) and wires the bytes
+# at the last step (pt_wire), so its frame stays native like the sim's: with the swap on its
+# sampler averaged the panel's byte order as if native and every 2x2 span crossed its channels -
+# the whole glass came out hue-scrambled, structure intact, colours wrong, a fine dot grain)
+if(NOT CONFIG_POCKET_TANK_P4 AND NOT CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC PT_FB_SWAP=1)
 endif()
 if(CONFIG_POCKET_TANK_WATCH)   # the watch's 410 x 502 portrait tank
