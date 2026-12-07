@@ -36,3 +36,10 @@ CONFIG_POCKET_TANK_AUDIO_ES8311=n
 # ---- no radio: no Wi-Fi, no update page, no tank link, no internet time.
 #      (the 4 MB image has no room for the stack, and this board has no use for it)
 CONFIG_POCKET_TANK_NO_RADIO=y
+
+# ---- BLE (NimBLE): the companion-app console bridge (Wi-Fi stays off) ----
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256
+CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="PocketReef"

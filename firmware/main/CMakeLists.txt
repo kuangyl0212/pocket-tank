@@ -34,6 +34,10 @@ if(CONFIG_POCKET_TANK_AUDIO_ES8311)
 else()
     list(APPEND SRCS audio_port_stub.c)
 endif()
+if(CONFIG_BT_ENABLED)   # the companion app's BLE console bridge (Task A2; ble_bridge.c joins in Task A4)
+    list(APPEND SRCS ble_line.c)
+    list(APPEND REQ bt)
+endif()
 set(REQ tankcore llm esp_partition spi_flash esp_timer esp_driver_spi esp_driver_i2c esp_driver_i2s esp_driver_gpio esp_driver_usb_serial_jtag esp_lcd nvs_flash esp_app_format
         esp_wifi esp_netif esp_event esp_http_client esp_https_ota app_update json mbedtls bootloader_support fatfs sdmmc esp_driver_sdspi)
 if(IDF_TARGET STREQUAL "esp32p4")   # the home tank: the PPA scales its frame, LEDC dims its backlight, UART0 is its console
