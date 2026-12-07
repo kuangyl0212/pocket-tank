@@ -1,0 +1,9 @@
+/* ble_bridge.h — the companion app's BLE console bridge (Task A5).
+ * Nordic-UART-style: `cmd` (write) lines go to director_command on the tank
+ * task; replies (ESP_LOG lines tagged director / pocket-tank) notify back on
+ * `out`; a 1 Hz stat JSON notifies on `stat`. Wi-Fi stays off (NO_RADIO). */
+#pragma once
+#include "tank.h"
+
+void ble_bridge_start(void);        /* NimBLE up + advertising "PocketReef"; installs the log tee */
+void ble_bridge_poll(tank_t *t);    /* once per frame, tank task: BLE lines -> director_command, replies -> notify, 1 Hz stat */

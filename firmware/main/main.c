@@ -34,6 +34,7 @@
 #include "battery.h"
 #include "imu_port.h"
 #include "director.h"
+#include "ble_bridge.h"
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
 #include "radio_hosted.h"
 #include "home_net.h"
@@ -2404,6 +2405,7 @@ static void tank_task(void *arg) {
           if (uq != kept_uq) { nvs_u8_put("uq", uq); kept_uq = uq; } }
         touch_port_poll(&tank);
         director_poll(&tank);
+        ble_bridge_poll(&tank);            /* the companion app's BLE console bridge (ble_bridge.h) */
         link_dev_poll(&tank);              /* the tank link with ghost fish, while `link on` (docs/tank-link-0.4.md) */
         int ans = touch_port_confirm_take();
         if (ans == RESET_ANS_ERASE || ans == RESET_ANS_ERASE_WIFI) {   /* (0.4.2) the hold is done: ERASING goes on the glass FIRST - the erase
@@ -3341,6 +3343,7 @@ void app_main(void) {
     audio_port_init(board_i2c_bus());  /* the sound bank + player task (docs/AUDIO.md); silent without the codec */
     tank_events_set(on_tank_event, NULL);
     director_init();                  /* serial scenario console (filming / bench) */
+    ble_bridge_start();               /* the companion app: BLE console + 1 Hz stat (ble_bridge.h; Wi-Fi stays off) */
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
     radio_hosted_boot();              /* the home tank's radio chip: greet it if it was just updated (radio_hosted.h) */
 #endif

@@ -21,6 +21,10 @@ if(EXISTS ${PT_SDKCONFIG})
         message(STATUS "pocket-tank: the 0.4.2 Wi-Fi/TLS trims applied to ${PT_SDKCONFIG}")
     endif()
 endif()
+# SuperMini builds layer sdkconfig.supermini on top of the defaults (BLE on, OTA
+# signing off, no radio). Set it here so no idf.py invocation needs the env var;
+# this project never uses the default single-file defaults.
+set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.supermini")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # the build id: the commit's short hash (+ "-dirty"), never a tag - the
 # release number lives in common/version.h and is shown beside it (ESP-IDF's

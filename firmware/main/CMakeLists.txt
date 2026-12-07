@@ -34,10 +34,6 @@ if(CONFIG_POCKET_TANK_AUDIO_ES8311)
 else()
     list(APPEND SRCS audio_port_stub.c)
 endif()
-if(CONFIG_BT_ENABLED)   # the companion app's BLE console bridge (Tasks A2/A4; ble_bridge.c joins in Task A5)
-    list(APPEND SRCS ble_line.c ble_stat.c)
-    list(APPEND REQ bt)
-endif()
 set(REQ tankcore llm esp_partition spi_flash esp_timer esp_driver_spi esp_driver_i2c esp_driver_i2s esp_driver_gpio esp_driver_usb_serial_jtag esp_lcd nvs_flash esp_app_format
         esp_wifi esp_netif esp_event esp_http_client esp_https_ota app_update json mbedtls bootloader_support fatfs sdmmc esp_driver_sdspi)
 if(IDF_TARGET STREQUAL "esp32p4")   # the home tank: the PPA scales its frame, LEDC dims its backlight, UART0 is its console
@@ -46,12 +42,33 @@ endif()
 if("$ENV{PT_P4_RADIO}" STREQUAL "1")   # ... and, with its radio, the hosted stack (firmware/radio: the components come in with this alone)
     list(APPEND REQ pt_radio_deps esp_hosted esp_wifi_remote)
 endif()
+if(CONFIG_BT_ENABLED)   # the companion app's BLE console bridge (Tasks A2-A5)
+    list(APPEND SRCS ble_line.c ble_stat.c ble_bridge.c)
+    list(APPEND REQ bt)
+endif()
 idf_component_register(
     SRCS ${SRCS}
     INCLUDE_DIRS "."
     REQUIRES ${REQ}
     EMBED_FILES "tokenizer.bin" "../../assets/sounds/sounds.bin"
 )
+if(CONFIG_BT_ENABLED)
+    # bt exports no public include dirs in IDF 5.4 (its INTERFACE_INCLUDE_DIRECTORIES
+    # is empty), so REQUIRES bt alone cannot reach NimBLE headers. Include them
+    # directly -- the same headers esp_hid/wifi_provisioning compile against.
+    target_include_directories(${COMPONENT_LIB} PRIVATE
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/porting/nimble/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/porting/npl/freertos/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/services/gap/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/services/gatt/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/esp-hci/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/port/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/transport/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/util/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/store/ram/include")
+endif()
 # THE POWER BENCH (0.4.4, docs/home-power-0.4.4.md): the console's `p4sleep` (the Waveshare boards) and `tab5off` (the
 # Tab5) are measuring tools, not the keeper's: only a build asked for with PT_POWER_BENCH=1 carries them (about 6.7 KB on
 # the 10.1). The flash scripts pass -DPT_POWER_BENCH=0|1 on every build (the cache's value is then never a stale one);
