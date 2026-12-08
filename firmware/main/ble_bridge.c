@@ -74,6 +74,7 @@ static const ble_uuid128_t tank_chr_uuid =
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
+static int64_t  s_conn_start_us;   /* when the current link came up, for the "link down after <ms>" log */
 static bool s_out_notify, s_stat_notify, s_scene_notify, s_tank_notify;
 static uint16_t s_out_handle, s_stat_handle, s_scene_handle, s_tank_handle;
 static char s_last_stat[192];
@@ -188,17 +189,40 @@ static void adv_start(void);
 static int gap_event(struct ble_gap_event *event, void *arg) {
     (void)arg;
     switch (event->type) {
-    case BLE_GAP_EVENT_CONNECT:
-        s_conn = event->connect.conn_handle;
+    case BLE_GAP_EVENT_CONNECT: {
+        uint16_t new_handle = event->connect.conn_handle;
+        /* one link at a time: a second peer must not land on top of a stale handle */
+        if (s_conn != BLE_HS_CONN_HANDLE_NONE && s_conn != new_handle) {
+            ESP_LOGW(TAG, "ble: dropping stale link %d for new connection %d", s_conn, new_handle);
+            ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        s_conn = new_handle;
+        s_conn_start_us = esp_timer_get_time();
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);   /* no half lines across connects */
-        ESP_LOGI(TAG, "ble: connected (%d)", s_conn);
+        /* 15-30 ms interval class, 4 s supervision timeout (units: 1.25 ms / 10 ms) */
+        struct ble_gap_upd_params params = {
+            .itvl_min = 12, .itvl_max = 24, .latency = 0,
+            .supervision_timeout = 400, .min_ce_len = 0, .max_ce_len = 0,
+        };
+        ble_gap_update_params(s_conn, &params);
+        ESP_LOGI(TAG, "link up mtu %d", ble_att_mtu(s_conn));
         break;
-    case BLE_GAP_EVENT_DISCONNECT:
-        ESP_LOGI(TAG, "ble: disconnected (reason %d)", event->disconnect.reason);
-        s_conn = BLE_HS_CONN_HANDLE_NONE;
-        s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = false;
+    }
+    case BLE_GAP_EVENT_DISCONNECT: {
+        uint16_t dh = event->disconnect.conn.conn_handle;
+        int64_t held_ms = s_conn_start_us ? (esp_timer_get_time() - s_conn_start_us) / 1000 : 0;
+        ESP_LOGI(TAG, "link down after %lld ms (reason %d)", (long long)held_ms, event->disconnect.reason);
+        /* a stale link's late disconnect must not wipe the live link's bookkeeping */
+        if (dh == s_conn) {
+            s_conn = BLE_HS_CONN_HANDLE_NONE;
+            s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = false;
+        }
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);
         adv_start();                                               /* keep serving */
+        break;
+    }
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "link mtu %d", event->mtu.value);
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == s_out_handle) s_out_notify = event->subscribe.cur_notify != 0;

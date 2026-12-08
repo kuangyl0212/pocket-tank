@@ -39,6 +39,31 @@ async def await_reply(lines, pred, timeout_s):
     return False
 
 
+async def reconnect_mode(dev):
+    """One link at a time, and a link that notices it died: the first client
+    drops WITHOUT a graceful disconnect (an ungraceful disappearance), waits
+    past the supervision timeout, then reconnects. The second connect must
+    succeed even if the board still holds the first handle.
+    """
+    lines.clear()
+    c1 = BleakClient(dev, timeout=10.0)
+    await c1.connect()
+    await c1.start_notify(OUT, on_out)
+    await c1.start_notify(STAT, on_stat)
+    await asyncio.sleep(0.2)
+    # no disconnect() here: the link drops as an ungraceful disappearance
+    c1 = None
+    await asyncio.sleep(6.0)
+
+    async with BleakClient(dev, timeout=10.0) as c2:
+        uuids = [s.uuid.lower() for s in c2.services]
+        check("reconnect after ungraceful drop: services include NUS", NUS in uuids)
+        await c2.start_notify(OUT, on_out)
+        await c2.write_gatt_char(CMD, b"state\n")
+        got = await await_reply(lines, lambda s: "hunger" in s, 5.0)
+        check("reconnect -> clean state reply", got, last_match(lines, lambda s: "hunger" in s)[:90])
+
+
 async def main():
     dev = None
     for attempt in range(3):
@@ -62,6 +87,14 @@ async def main():
 
     def on_stat(_c, data):
         stats.append(bytes(data).decode("utf-8", "replace"))
+
+    if "--reconnect" in sys.argv:
+        await reconnect_mode(dev)
+        if fails:
+            print("BLE PROBE FAIL (%d)" % len(fails))
+            sys.exit(1)
+        print("BLE PROBE PASS (reconnect)")
+        return
 
     async with BleakClient(dev, timeout=10.0) as client:
         uuids = [s.uuid.lower() for s in client.services]
