@@ -23,8 +23,14 @@ if(EXISTS ${PT_SDKCONFIG})
 endif()
 # SuperMini builds layer sdkconfig.supermini on top of the defaults (BLE on, OTA
 # signing off, no radio). Set it here so no idf.py invocation needs the env var;
-# this project never uses the default single-file defaults.
-set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.supermini")
+# this project never uses the default single-file defaults. PT_SM_WIFI=1 adds the
+# on-demand station overlay (sdkconfig.supermini-wifi: CONFIG_POCKET_TANK_WIFI=y)
+# - the shipping image stays the no-radio stub build.
+if("$ENV{PT_SM_WIFI}" STREQUAL "1")
+    set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.supermini;sdkconfig.supermini-wifi")
+else()
+    set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.supermini")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # the build id: the commit's short hash (+ "-dirty"), never a tag - the
 # release number lives in common/version.h and is shown beside it (ESP-IDF's

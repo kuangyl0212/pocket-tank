@@ -535,6 +535,10 @@ static int64_t saved_stamp_peek(void) {    /* (0.4.4) the stored save's stamp be
 }
 #endif
 static void net_clock_boot(uint16_t *fb) {  /* before the tank exists: the radio has the internal heap to itself */
+#ifdef CONFIG_POCKET_TANK_WIFI
+    (void)fb;
+    return;                                /* Task 13a: on-demand station - the radio comes up only behind `wifi scan|join`, never at boot */
+#endif
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
     /* THE BIG SCREENS (0.4.4, common/home_net.h): no PMIC and no night power-off - a saved network, and the radio update
        done with the C6, and clock_gate.h decides as on a pocket tank (a dormant wake on a good clock does not ask) */

@@ -102,6 +102,14 @@ int  net_port_install_state(int *percent);                  /* NET_BUSY with the
 void net_port_abort(void);                                  /* stop a download (the flow reports NET_ERR_ABORTED) */
 void net_port_off(void);                                    /* the radio off, the driver gone: the platform's way out */
 int  net_port_fail_reason(void);
+/* Task 13a: the console's on-demand radio. has_radio: this build carries a Wi-Fi
+ * station at all (the stub build does not). ip: the station's address while
+ * connected. internal/psram_free: the heap figures the RAM gate (>= 20 KB
+ * internal after join) reads; -1 when the port cannot measure them. */
+bool net_port_has_radio(void);
+bool net_port_ip(char *out, size_t cap);
+int  net_port_internal_free(void);
+int  net_port_psram_free(void);
 /* the message page's title (tests ask which message is up) */
 const char *update_message_title(void);
 const char *update_message_line1(void);

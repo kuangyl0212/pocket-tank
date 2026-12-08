@@ -40,6 +40,10 @@ int  net_port_install_state(int *percent) { if (percent) *percent = 0; return s_
 void net_port_abort(void) { }
 void net_port_off(void) { s_state = NET_IDLE; }
 int  net_port_fail_reason(void) { return NET_ERR_RADIO; }
+bool net_port_has_radio(void) { return false; }
+bool net_port_ip(char *out, size_t cap) { (void)cap; if (out) out[0] = 0; return false; }
+int  net_port_internal_free(void) { return -1; }
+int  net_port_psram_free(void) { return -1; }
 bool net_time_sync(int64_t *unix_out, int64_t *at_us, bool quick) { (void)unix_out; (void)at_us; (void)quick; return false; }
 /* the director's bench knobs (director.c declares them itself) */
 const char *net_port_manifest_url(void) { return "(no radio)"; }

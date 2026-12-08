@@ -103,6 +103,16 @@ menu "pocket-tank"
             The P4's radio is a C6 over esp-hosted, not the esp_wifi driver:
             until that path is in, its image carries no Wi-Fi (no update
             page, no tank link, no internet time). Every port still answers.
+    config POCKET_TANK_WIFI
+        bool "Wi-Fi on the ESP32-S3's own radio (on demand; not the hosted P4 radio)"
+        default n
+        depends on !POCKET_TANK_P4
+        help
+            Compiles net_port_esp.c and the saved-network store for the SuperMini
+            companion board. The station comes up only behind the `wifi scan` /
+            `wifi join` console verbs - never at boot; `wifi off` tears it back
+            down to reclaim RAM. Off: net_port_stub.c answers every network ask
+            NET_ERR_RADIO, and every `wifi` verb answers WIFI|fail|no-radio.
     config POCKET_TANK_RADIO_HOSTED
         bool "The P4's radio: the C6 beside it through esp_hosted, the tank link through our relay"
         default n

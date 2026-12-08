@@ -1,0 +1,28 @@
+# Task 13a: the on-demand Wi-Fi station variant of the SuperMini companion.
+# The shipping image is sdkconfig.supermini (CONFIG_POCKET_TANK_NO_RADIO=y, the
+# stub port: every `wifi` verb answers WIFI|fail|no-radio). This overlay is a
+# separate, opt-in build - it is NOT in the shipping defaults list:
+#
+#   idf.py -B build-smwifi \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini;sdkconfig.supermini-wifi" build
+#
+# The station comes up only behind the `wifi scan` / `wifi join` console verbs;
+# `wifi off` tears it back down. It is never brought up at boot (main.c's
+# net_clock_boot returns early under CONFIG_POCKET_TANK_WIFI).
+
+# ---- radio selection: the S3's own station, not the stub ----
+CONFIG_POCKET_TANK_NO_RADIO=n
+CONFIG_POCKET_TANK_WIFI=y
+
+# ---- BLE + Wi-Fi concurrent on the one radio: software coexistence ----
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# ---- lean Wi-Fi buffers (the RAM gate, Task 13a): static RX 2, dynamic RX/TX 8.
+#      The defaults file sets 6/12 for the OTA trickle; this companion build
+#      keeps the station light. Actual headroom is measured on hardware and
+#      recorded in docs/PocketReef-WiFi-RAM门.md. ----
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=2
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+# RX_BA_WIN must be <= 2 * static RX buffer num (esp_wifi config check)
+CONFIG_ESP_WIFI_RX_BA_WIN=4

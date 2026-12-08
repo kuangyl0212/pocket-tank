@@ -141,6 +141,8 @@ static char  s_ssid[NET_SSID_MAX + 1], s_pass[NET_PASS_MAX + 1];
 static update_manifest_t s_m;
 static int   s_percent;
 static bool  s_radio;
+static bool  s_has_radio = true;                 /* build-level capability: the test can model the no-radio stub build */
+void net_port_sim_set_radio(bool on) { s_has_radio = on; }
 
 static wifi_names_t s_saw;                             /* the saved networks the last scan heard, BY NAME, fixed when the scan ends (the boards' s_saw) */
 static int s_cold;                                    /* net_sim_cold(n): the next n connects find nobody (a cold radio's first sweep misses a router) */
@@ -247,4 +249,13 @@ void net_port_abort(void) { if (s_state == NET_BUSY) { s_state = NET_FAILED; s_e
 void net_port_off(void) { s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; }
 int  net_port_fail_reason(void) { return s_err; }
 bool net_sim_radio_on(void) { return s_radio; }
+
+bool net_port_has_radio(void) { return s_has_radio; }
+bool net_port_ip(char *out, size_t cap) {
+    if (s_op == OP_CONNECT && s_state == NET_DONE) { snprintf(out, cap, "192.168.1.42"); return true; }
+    if (out) out[0] = 0;
+    return false;
+}
+int  net_port_internal_free(void) { return 64 * 1024; }   /* host baseline: comfortably above the 20 KB gate */
+int  net_port_psram_free(void) { return 1024 * 1024; }
 static bool joined_now(const char *ssid) { return s_op == OP_CONNECT && s_state == NET_DONE && !strcmp(s_ssid, ssid); }

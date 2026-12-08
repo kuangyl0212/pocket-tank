@@ -11,11 +11,14 @@ endif()
 if(CONFIG_POCKET_TANK_RADIO_HOSTED)   # the P4 with its C6 (tools/flash_p4.sh --radio): the tank link through the relay; the network port over
                                       # the same C6 (0.4.4: net_port_esp.c's NET_HOSTED blocks, docs/home-wifi-0.4.4.md)
     list(APPEND SRCS net_port_esp.c link_port_hosted.c radio_hosted.c radio_up.c radio_mem.c)
-elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the P4 without: every network ask refused, the board marker kept
+elseif(CONFIG_POCKET_TANK_WIFI)      # the SuperMini companion: the S3's own station, up on demand over the BLE console; the tank link stays the stub
+    list(APPEND SRCS net_port_esp.c link_port_stub.c)
+elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the shipping default: every network ask refused, the board marker kept
     list(APPEND SRCS net_port_stub.c link_port_stub.c)
 else()
     list(APPEND SRCS net_port_esp.c link_spike.c link_port_espnow.c)
 endif()
+list(APPEND SRCS "${CMAKE_CURRENT_LIST_DIR}/../../common/wifi_console.c")   # Task 13a: the on-demand wifi console (the same translation over every port)
 if(CONFIG_POCKET_TANK_DISPLAY_SH8601)
     list(APPEND SRCS display_port_sh8601.c)
 elseif(CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI)   # the SuperMini's 1.54in 240x240 ST7789 (pt_screen.c: the fitted view)

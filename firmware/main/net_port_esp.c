@@ -295,6 +295,7 @@ static int           s_refuse = NET_ERR_RADIO;              /* why radio_up said
 #endif
 static int           s_disc_reason;
 static char          s_ssid[NET_SSID_MAX + 1], s_pass[NET_PASS_MAX + 1];
+static char          s_ip[16];
 static net_ap_t      s_aps[NET_SCAN_MAX]; static int s_n_aps;
 static wifi_names_t  s_saw;                                 /* the saved networks the last scan heard, of ALL it heard - BY NAME (wifi_nets.h: the list reorders) */
 static uint8_t       s_saw_chan[WIFI_NETS_MAX];             /* ... and the channel each answered on (the first of its records), beside its name */
@@ -315,6 +316,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         s_disc_reason = d->reason; s_connected = false;
         xEventGroupSetBits(s_ev, EV_DISCONNECTED);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *e = data;
+        snprintf(s_ip, sizeof s_ip, IPSTR, IP2STR(&e->ip_info.ip));
         s_connected = true;
         xEventGroupSetBits(s_ev, EV_GOT_IP);
     }
@@ -988,6 +991,14 @@ void net_port_abort(void) { s_abort = true; if (s_op == OP_CONNECT && s_hn.up) e
 void net_port_abort(void) { s_abort = true; if (s_op == OP_CONNECT) esp_wifi_disconnect(); }
 #endif
 int  net_port_fail_reason(void) { return s_err; }
+bool net_port_has_radio(void) { return true; }
+bool net_port_ip(char *out, size_t cap) {
+    if (s_connected && s_ip[0]) { snprintf(out, cap, "%s", s_ip); return true; }
+    if (out) out[0] = 0;
+    return false;
+}
+int  net_port_internal_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
+int  net_port_psram_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM); }
 void net_port_off(void) {
     s_abort = true;
 #if NET_HOSTED
@@ -1020,4 +1031,5 @@ void net_port_off(void) {
     }
 #endif
     s_op = OP_NONE; s_state = NET_IDLE;
+    s_ip[0] = 0;
 }
