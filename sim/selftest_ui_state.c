@@ -293,6 +293,52 @@ static int selftest_actions(void) {
     return fails - start;
 }
 
+/* R19: a name typed on the phone survives in UTF-8. FISH_NAME_MAX stays 7
+ * bytes; whole codepoints only, never half a character; ASCII still lowercases. */
+static int selftest_name_utf8(void) {
+    int start = fails;
+    fresh_tank();
+    setup_begin_rename(&T, 0);
+    CHECK(setup_active(), "rename page open for the name test");
+    int page, err; char resp[MAX_RESP], buf[MAX_RESP];
+
+    /* (a) a two-CJK name travels through untouched, byte-identical */
+    const char *cn = "小蓝";
+    CHECK(setup_type_text(&T, cn), "Chinese name accepted");
+    CHECK(strcmp(T.fish[0].name, cn) == 0, "Chinese name stored byte-identical");
+    CHECK(strlen(T.fish[0].name) == 6, "two CJK chars = 6 bytes");
+    CHECK(T.fish[0].name[FISH_NAME_MAX] == '\0', "name NUL-terminated in its 8-byte slot");
+
+    /* the same Chinese name rides the `setup name` dispatch line */
+    CHECK(ui_state_dispatch(&T, "setup name 小蓝", resp, sizeof resp, &page, &err) == UI_OK,
+          "setup name dispatch accepts Chinese");
+    CHECK(strcmp(T.fish[0].name, cn) == 0, "dispatch stored Chinese byte-identical");
+
+    /* (b) ASCII still lowercases (trained-name tables and saves rely on it) */
+    CHECK(setup_type_text(&T, "MIRA"), "uppercase ASCII accepted");
+    CHECK(strcmp(T.fish[0].name, "mira") == 0, "uppercase ASCII lowercases");
+    CHECK(setup_type_text(&T, "mira"), "lowercase ASCII accepted");
+    CHECK(strcmp(T.fish[0].name, "mira") == 0, "lowercase ASCII kept");
+
+    /* (c) four CJK chars truncate at a codepoint boundary: two whole chars, 6 B */
+    const char *four = "小蓝小鱼";
+    CHECK(setup_type_text(&T, four), "four-CJK name accepted");
+    CHECK(strlen(T.fish[0].name) <= FISH_NAME_MAX, "stored name <= 7 bytes");
+    CHECK(strcmp(T.fish[0].name, "小蓝") == 0, "truncated to whole CJK chars, no half codepoint");
+
+    /* (d) a pure-ASCII 8-char name truncates to 7 bytes */
+    CHECK(setup_type_text(&T, "abcdefgh"), "8-char ASCII accepted");
+    CHECK(strlen(T.fish[0].name) == 7, "ASCII truncated to 7 bytes");
+    CHECK(strcmp(T.fish[0].name, "abcdefg") == 0, "ASCII keeps the first seven");
+
+    /* (e) empty / blank still reject, nothing written */
+    CHECK(!setup_type_text(&T, ""), "empty name rejected");
+    CHECK(!setup_type_text(&T, "   "), "blank name rejected");
+
+    setup_cancel(&T);
+    return fails - start;
+}
+
 static int selftest_extra(void) {
     int start = fails;
     char resp[MAX_RESP], buf[MAX_RESP];
@@ -399,6 +445,7 @@ int selftest_ui_state(void) {
     fails += selftest_pages();
     fails += selftest_actions();
     fails += selftest_extra();
+    fails += selftest_name_utf8();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

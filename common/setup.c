@@ -1112,8 +1112,36 @@ bool setup_pick(tank_t *t, int k) {
 bool setup_type_text(tank_t *t, const char *s) {
     if (!s_active || !page_is_name() || !s || !*s) return false;
     char *nm = page_name(t); int n = 0;
-    for (const char *p = s; *p && n < FISH_NAME_MAX; p++)
-        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) nm[n++] = (char)(*p | 0x20);
+    /* R19: a name typed on the phone may be Chinese. FISH_NAME_MAX stays 7 bytes
+     * (the 7600-byte tank_t layout is pinned): UTF-8 bytes are copied verbatim,
+     * whole codepoints only - stop before a character that would overflow, never
+     * split one. ASCII keeps the old letters-only, lowercase rule (the roster,
+     * director and trained-name tables are lowercase ASCII). */
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && n < FISH_NAME_MAX) {
+        const unsigned char c = *p;
+        int len;
+        if (c < 0x80) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        else len = 0;   /* a stray continuation byte / invalid lead: skip it */
+        if (len == 0) { p++; continue; }
+        bool whole = true;
+        for (int k = 1; k < len; k++)
+            if ((p[k] & 0xC0) != 0x80) { whole = false; break; }
+        if (!whole) { p++; continue; }
+        if (n + len > FISH_NAME_MAX) break;   /* the next codepoint would not fit: leave it whole */
+        if (len == 1) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) { p++; continue; }
+            nm[n++] = (char)(c | 0x20);
+            p++;
+        } else {
+            memcpy(nm + n, p, (size_t)len);
+            n += len;
+            p += len;
+        }
+    }
     if (!n) return false;
     nm[n] = 0; s_typed = true;
     return true;

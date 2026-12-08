@@ -100,10 +100,13 @@ absent) is `bad_cmd`; a present operand that is malformed is `bad_arg`.
 | `newborn` | int     | newborn fish slot, `-1`                             |
 | `name`    | string  | the flow fish's current name (UTF-8)                |
 
-Fish names are bounded by `FISH_NAME_MAX` (7 characters) on the board. The NUS
-command line is 256 bytes (`firmware/main/ble_bridge.c`): a very long name sent
-over the line can be cut before it reaches the wizard, so the App should enforce
-the 7-character name limit itself rather than rely on the line to hold it.
+Fish names are bounded by `FISH_NAME_MAX` (7 bytes) on the board. The bytes are
+UTF-8, copied whole: a codepoint that would not fit is left out rather than
+split, so two CJK characters (6 bytes) fit, but a fourth CJK character does not.
+ASCII letters are stored lowercase, as before. The NUS command line is 256 bytes
+(`firmware/main/ble_bridge.c`): a very long name sent over the line can be cut
+before it reaches the wizard, so the App should enforce the 7-byte name limit
+itself rather than rely on the line to hold it.
 
 ## Page: `shop`
 
