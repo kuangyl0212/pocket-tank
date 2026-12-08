@@ -2773,7 +2773,7 @@ static void tank_task(void *arg) {
                     battery_info(&s_bh, clock_port_now_unix(), (int)(s_bat_frac * 100 + 0.5f), s_bat_mv, s_bat_state, &bi);
                     render_battery_info(fb[cur], TANK_W, &bi, tank.clock);
                 } else if (pill) render_battery(fb[cur], TANK_W, s_bat_frac, s_bat_state, tank.clock);
-                if (!pages && !bpage) { render_tool_chip(&tank, sel, fb[cur], TANK_W); if (companion_ui_should_draw_page(PT_PAGE_CARD)) render_breed_card(&tank, fb[cur], TANK_W); }   /* a tool in hand: the chip (2026-10-01); SELECTIVE BREEDING's card (0.4.2) */
+                if (!pages && !bpage) { if (companion_ui_should_draw_page(PT_PAGE_TOOL_CHIP)) render_tool_chip(&tank, sel, fb[cur], TANK_W); if (companion_ui_should_draw_page(PT_PAGE_CARD)) render_breed_card(&tank, fb[cur], TANK_W); }   /* a tool in hand: the chip (2026-10-01); SELECTIVE BREEDING's card (0.4.2) */
                 if (!pages && !bpage) link_dev_draw(fb[cur], TANK_W, tank.clock);      /* link mode's page, the DRIFTED notice (0.4) */
                 touch_port_set_pill(pill);
             }
@@ -2784,8 +2784,9 @@ static void tank_task(void *arg) {
                 if (nt) render_notice(&tank, fb[cur], TANK_W, nt->kind, nt->fish, nt->bit, 1.0f - nt->age / NOTICE_UP_S);
             }
             if (!touch_port_milestones() && !touch_port_settings() && !touch_port_updates() && !touch_port_shop() && !touch_port_collection()
-                && !touch_port_battery() && !touch_port_shelf() && !adv_up() && !setup_active())   /* over the live tank (0.4): the GIVE modal (the keeper
-                                                                                                 page draws its own) */
+                && !touch_port_battery() && !touch_port_shelf() && !adv_up() && !setup_active()
+                && companion_ui_should_draw_page(PT_PAGE_GIVE_MODAL))   /* over the live tank (0.4): the GIVE modal (the keeper
+                                                                          page draws its own) */
                 render_give_modal(&tank, fb[cur], TANK_W);
             render_gift(&tank, fb[cur], TANK_W);     /* a gift offered to us: over ANY page (the keeper page drew it as part of itself), waiting
                                                         under the tank's own setup (render_gift_allow, the frame's top; 11-02 sweep) */

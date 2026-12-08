@@ -29,15 +29,16 @@ int main(void) {
     CHECK(companion_ui_enabled() == POLICY_ON, "enabled() matches the build's CONFIG flag");
     CHECK(companion_ui_page() == PT_PAGE_TANK, "the panel's home page is always the tank");
 
-    const pt_page_t owned[] = {
+    const pt_page_t blocked[] = {
         PT_PAGE_SETUP, PT_PAGE_SHOP, PT_PAGE_SETTINGS,
         PT_PAGE_CARD, PT_PAGE_MILESTONES,
+        PT_PAGE_GIVE_MODAL, PT_PAGE_TOOL_CHIP,
     };
-    for (size_t i = 0; i < sizeof(owned) / sizeof(owned[0]); i++) {
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
 #if POLICY_ON
-        CHECK(!companion_ui_should_draw_page(owned[i]), "companion build: a board page must not draw");
+        CHECK(!companion_ui_should_draw_page(blocked[i]), "companion build: a board surface must not draw");
 #else
-        CHECK(companion_ui_should_draw_page(owned[i]), "plain build: the board keeps drawing its own pages");
+        CHECK(companion_ui_should_draw_page(blocked[i]), "plain build: the board keeps drawing its own pages");
 #endif
     }
     CHECK(companion_ui_should_draw_page(PT_PAGE_TANK), "the tank draws in either configuration");

@@ -18,7 +18,7 @@
 #include <stdbool.h>
 
 /* The board's own page kinds. PT_PAGE_TANK is the panel's home: the live
- * water. The rest are the pages the App owns in the companion build. */
+ * water. The rest are the surfaces the App owns in the companion build. */
 typedef enum {
     PT_PAGE_TANK = 0,
     PT_PAGE_SETUP,        /* the first-run setup flow (welcome, name, family, placement, lab, reveal) */
@@ -26,6 +26,8 @@ typedef enum {
     PT_PAGE_SETTINGS,     /* the settings page (brightness, volume, graphics, link) */
     PT_PAGE_CARD,         /* a fish's stats card, the selective-breeding card */
     PT_PAGE_MILESTONES,   /* the keeper / milestones page */
+    PT_PAGE_GIVE_MODAL,   /* the GIVE / travel-bowl card modal raised over the tank */
+    PT_PAGE_TOOL_CHIP,    /* the held-tool chip on the fish-card surface */
 } pt_page_t;
 
 /* True when the companion UI policy is on: the App owns the pages, the panel
@@ -34,7 +36,9 @@ bool companion_ui_enabled(void);
 
 /* The page the panel shows under this policy. Always PT_PAGE_TANK: when the
  * policy is on the tank is the only thing on the glass; off, the board's own
- * frame loop decides, and this remains the home page behind its pages. */
+ * frame loop decides, and this remains the home page behind its pages.
+ * Reserved for the host test for now: no production caller in the frame loop
+ * (the loop gates surfaces through companion_ui_should_draw_page instead). */
 pt_page_t companion_ui_page(void);
 
 /* Whether the board may draw `page` on its own panel. False for the owned
