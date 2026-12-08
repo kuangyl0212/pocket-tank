@@ -6,6 +6,8 @@
  *     out 6E400003-...  NOTIFY                 <- reply lines (the log tee)
  *   STAT 6E400005-B5A3-F393-E0A9-E50E24DCCA9E
  *     stat 6E400006-... READ | NOTIFY, 1 Hz    <- {"f":..,"hu":..,...}
+ *   SCENE 6E400007-B5A3-F393-E0A9-E50E24DCCA9E (Task E1, binary, little-endian)
+ *     scene 6E400008-... NOTIFY: 'M' ~10 Hz motion, 'S' 1 Hz slow snapshot (ble_scene.h pins the layout)
  *
  * Threading: NimBLE host task runs the GATT callbacks; the tank task runs
  * ble_bridge_poll. The two meet only in ble_line (guarded) and the reply
@@ -17,8 +19,11 @@
 #include "ble_bridge.h"
 
 #include "ble_line.h"
+#include "ble_scene.h"
 #include "ble_stat.h"
 #include "director.h"
+#include "progression.h"
+#include "setup.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -51,15 +56,23 @@ static const ble_uuid128_t stat_svc_uuid =
     BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x05, 0x00, 0x40, 0x6e);
 static const ble_uuid128_t stat_chr_uuid =
     BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x06, 0x00, 0x40, 0x6e);
+/* SCENE (Task E1): binary scene-mirror frames - motion 'M' ~10 Hz, slow 'S' 1 Hz */
+static const ble_uuid128_t scene_svc_uuid =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x07, 0x00, 0x40, 0x6e);
+static const ble_uuid128_t scene_chr_uuid =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x08, 0x00, 0x40, 0x6e);
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
-static bool s_out_notify, s_stat_notify;
-static uint16_t s_out_handle, s_stat_handle;
+static bool s_out_notify, s_stat_notify, s_scene_notify;
+static uint16_t s_out_handle, s_stat_handle, s_scene_handle;
 static char s_last_stat[192];
 static int s_frames;
 static int64_t s_stat_last;
+static int64_t s_scene_motion_last, s_scene_slow_last;
+static uint8_t s_motion_buf[4 + N_FISH_MAX * SCENE_FISH_REC + MAX_FOOD * SCENE_PELLET_REC];
+static uint8_t s_slow_buf[SCENE_SLOW_HEAD + N_FISH_MAX * SCENE_FISH_LOOK_REC + 11];
 static bool s_out_dropped;   /* the reply queue overflowed since the last poll */
 
 /* ---- the reply queue (tee pushes from any task; poll drains on the tank task) ---- */
@@ -145,6 +158,12 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
           { .uuid = &stat_chr_uuid.u, .access_cb = stat_access,
             .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_stat_handle },
           { 0 } } },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY,
+      .uuid = &scene_svc_uuid.u,
+      .characteristics = (struct ble_gatt_chr_def[]) {
+          { .uuid = &scene_chr_uuid.u, .access_cb = out_access,   /* notify-only: same empty read path */
+            .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_scene_handle },
+          { 0 } } },
     { 0 },
 };
 
@@ -162,13 +181,15 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "ble: disconnected (reason %d)", event->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
-        s_out_notify = s_stat_notify = false;
+        s_out_notify = s_stat_notify = s_scene_notify = false;
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);
         adv_start();                                               /* keep serving */
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == s_out_handle) s_out_notify = event->subscribe.cur_notify != 0;
         if (event->subscribe.attr_handle == s_stat_handle) s_stat_notify = event->subscribe.cur_notify != 0;
+        if (event->subscribe.attr_handle == s_scene_handle) { s_scene_notify = event->subscribe.cur_notify != 0;
+            s_scene_motion_last = s_scene_slow_last = 0; }          /* a fresh subscriber gets both frames at once */
         break;
     default:
         break;
@@ -208,6 +229,78 @@ static void host_task(void *param) {
     (void)param;
     nimble_port_run();                                             /* returns on nimble_port_stop */
     nimble_port_freertos_deinit();
+}
+
+/* ---- scene mirror (Task E1): tank_t -> packed frames ---- */
+
+/* the fish's display name, truncated to the frame's 8 bytes on a rune boundary
+ * (UTF-8 continuation bytes are 0b10xxxxxx — never end mid-rune) */
+static void scene_name_copy(char *dst, const char *src) {
+    int nl = (int)strlen(src);
+    if (nl > SCENE_NAME_MAX) nl = SCENE_NAME_MAX;
+    while (nl > 0 && (src[nl] & 0xC0) == 0x80) nl--;
+    memcpy(dst, src, (size_t)nl);
+    memset(dst + nl, 0, (size_t)(SCENE_NAME_MAX - nl));
+}
+
+static void scene_send_motion(tank_t *t) {
+    scene_fish_motion_t mf[N_FISH_MAX];
+    scene_pellet_t pl[MAX_FOOD];
+    int nf = t->n_fish > N_FISH_MAX ? N_FISH_MAX : t->n_fish;
+    for (int i = 0; i < nf; i++) {
+        const fish_t *f = &t->fish[i];
+        mf[i] = (scene_fish_motion_t){
+            .x = (uint16_t)f->x, .y = (uint16_t)f->y,
+            .facing = f->facing, .beat = f->beat, .pitch_b = f->pitch_b,
+            .speed = f->speed, .size = f->size, .gdepth = f->gdepth,
+        };
+    }
+    int np = 0;
+    for (int i = 0; i < MAX_FOOD; i++)
+        if (t->food[i].alive) {
+            pl[np].x = (uint16_t)t->food[i].x;
+            pl[np].y = (uint16_t)t->food[i].y;
+            np++;
+        }
+    int len = 0;
+    ble_scene_motion(s_motion_buf, (int)sizeof s_motion_buf, &len, mf, nf, pl, np);
+    if (len) notify_handle(s_scene_handle, (const char *)s_motion_buf, len);
+}
+
+static void scene_send_slow(tank_t *t) {
+    static scene_fish_look_t lf[N_FISH_MAX];
+    int nf = t->n_fish > N_FISH_MAX ? N_FISH_MAX : t->n_fish;
+    for (int i = 0; i < nf; i++) {
+        const fish_t *f = &t->fish[i];
+        scene_fish_look_t *l = &lf[i];
+        l->color = f->color; l->fin = f->fin; l->accent = f->accent;
+        l->shape = f->shape; l->fins = f->fins; l->pattern = f->pattern;
+        l->body_l = f->body[0]; l->body_h = f->body[1];
+        l->finl[0] = f->finl[0]; l->finl[1] = f->finl[1]; l->finl[2] = f->finl[2];
+        scene_name_copy(l->name, f->name);
+        l->stage = (uint8_t)f->stage;
+    }
+    static const uint16_t decor_items[5] = { 0, 2, 3, 4, 8 };      /* plant castle coral cluster pumpkin (tank_decor_x) */
+    static const uint32_t decor_bits[5] = { SD_ITEM_PLANT, SD_ITEM_CASTLE, SD_ITEM_CORAL, SD_ITEM_CLUSTER, SD_ITEM_PUMPKIN };
+    uint16_t decor_x[5];
+    for (int i = 0; i < 5; i++)
+        decor_x[i] = (t->sd_unlocks & decor_bits[i]) ? (uint16_t)tank_decor_x(t, decor_items[i]) : 0;
+    int al = 0;
+    for (int i = 0; i < ALGAE_CELLS; i++) al += t->algae[i] > 0;
+    scene_slow_t s = {
+        .n_fish = nf,
+        .bg = t->bg_now,
+        .light = t->light_manual_off ? 0 : 1,
+        .trickle = t->trickle_off ? 0 : 1,
+        .algae = (uint8_t)(al * 100 / ALGAE_CELLS),
+        .setup_pending = progression_setup_pending() ? 1 : 0,
+        .setup_page = (int8_t)setup_mirror_page(),
+        .decor_x = { decor_x[0], decor_x[1], decor_x[2], decor_x[3], decor_x[4] },
+        .fish = lf,
+    };
+    int len = 0;
+    ble_scene_slow(s_slow_buf, (int)sizeof s_slow_buf, &len, &s);
+    if (len) notify_handle(s_scene_handle, (const char *)s_slow_buf, len);
 }
 
 /* ---- public ---- */
@@ -257,6 +350,20 @@ void ble_bridge_poll(tank_t *t) {
         portEXIT_CRITICAL(&s_mux);
         if (n < 0) break;
         notify_handle(s_out_handle, reply, n);
+    }
+
+    /* scene mirror (Task E1): motion 'M' ~10 Hz, slow snapshot 'S' 1 Hz, both
+     * snapshot-style so a lost notify self-heals on the next one */
+    if (s_scene_notify) {
+        int64_t now = esp_timer_get_time();
+        if (now - s_scene_motion_last >= 100000) {
+            s_scene_motion_last = now;
+            scene_send_motion(t);
+        }
+        if (now - s_scene_slow_last >= 1000000) {
+            s_scene_slow_last = now;
+            scene_send_slow(t);
+        }
     }
 
     s_frames++;                                                    /* 1 Hz stat */

@@ -90,6 +90,10 @@ bool setup_is_rename(void);
  * welcome had them. BACK / NEXT at the foot, DONE on the last; BACK on the first or DONE hands the card back the way a
  * rename does (setup_take_renamed); dropped from outside (setup_cancel), there is no card to go back to. */
 void setup_begin_about(tank_t *t, int fish);
+/* THE MIRROR (0.4.4, Task E1): the setup state as the BLE scene's slow snapshot
+   carries it - the companion app renders a card for the page that is up. */
+bool setup_mirror_active(void);           /* a setup page is up (any flow) */
+int  setup_mirror_page(void);             /* SETUP_PG_* while active, -1 when none */
 /* THE PARAGON'S REVEAL (0.4.3): the page for a fish whose three parts are rolled (tank_evo_ready): the shells spin and
    land one by one the first time, then CHOOSE ONE - a tile to try it on, KEEP THIS asked twice, LATER keeps the same
    three. Closed, the fish's card comes back (setup_take_renamed) */

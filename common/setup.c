@@ -235,6 +235,9 @@ void setup_begin_crit_rename(tank_t *t, int k) {
     stage(t);
 }
 bool setup_is_rename(void) { return s_active && s_rename; }
+/* THE MIRROR (Task E1): the BLE slow snapshot reads these - see setup.h. */
+bool setup_mirror_active(void) { return s_active; }
+int  setup_mirror_page(void) { return s_active ? s_page : -1; }
 void setup_begin_about(tank_t *t, int fish) {
     if (fish < 0 || fish >= t->n_fish || s_active) return;
     s_sdg = 0; s_evo = false; s_evo_loop = false; s_evo_live = false; s_step_at = -1e9; s_active = true; s_lab = false; s_birth = false; s_place = false; s_rename = false; s_about = true; s_fish = fish; s_page = SETUP_PG_ABOUT; s_slot = 0; s_down = false;

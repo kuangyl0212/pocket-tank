@@ -43,7 +43,7 @@ if("$ENV{PT_P4_RADIO}" STREQUAL "1")   # ... and, with its radio, the hosted sta
     list(APPEND REQ pt_radio_deps esp_hosted esp_wifi_remote)
 endif()
 if(CONFIG_BT_ENABLED)   # the companion app's BLE console bridge (Tasks A2-A5)
-    list(APPEND SRCS ble_line.c ble_stat.c ble_bridge.c)
+    list(APPEND SRCS ble_line.c ble_stat.c ble_scene.c ble_bridge.c)
     list(APPEND REQ bt)
 endif()
 idf_component_register(
