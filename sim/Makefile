@@ -77,6 +77,7 @@ APP_SRCS  += selftest_soc.c          # the audit's SOC seam harness: the octopus
 APP_SRCS  += selftest_octofw.c       # THE OCTOPUS'S PICTURE ON THE SECOND CORE against the portrait on the first (0.4.3 audit FW-1; a thread is core 1)
 APP_SRCS  += selftest_octofind.c    # THE OCTOPUS'S NEXT FIND across a load, the find ledgers of a damaged save (0.4.3 audit PE-1, PE-5)
 APP_SRCS  += selftest_octokeep.c    # THE OCTOPUS bought and kept (0.4.3, docs/octopus.md)
+APP_SRCS  += selftest_ui_state.c ../common/ui_state.c   # Task 6: the board-side state/action API for the App pages (docs/ui-protocol.md)
 APP_SRCS  += selftest_audit044.c   # the 0.4.4 audit's header-level findings, red until fixed (PW-2, PW-3, LK-2, TP-5): AUDIT044_FINDINGS=1, make audit044-findings
 APP_SRCS  += selftest_svsweep.c   # DAMAGED BYTES in the 0.4.4 save: the tree's bytes, every paragon word (0.4.4 audit r1, SV; its findings: AUDIT044_FINDINGS=1)
 APP_SRCS  += selftest_tree.c        # THE FESTIVE TREE bought, kept, saved, its lights (0.4.4, docs/festive-tree.md)
@@ -284,6 +285,7 @@ SELFTESTS += --selftest-octo-find   # THE OCTOPUS'S NEXT FIND kept across a load
 SELFTESTS += --selftest-floor-octo   # A FLOOR CRITTER IN ITS FRONT LANE stands nearer than the octopus it is drawn over: no arm under its foot (Strato 11-23, the square); its tap, off the glass
 SELFTESTS += --selftest-octo-den-move   # THE OCTOPUS's den moved, changed or shelved with it inside (0.4.3 audit SOC-2; the board's caches)
 SELFTESTS += --selftest-octo-den --selftest-octo-keep   # THE OCTOPUS (a sim prototype): in its den and beside a piece IN FRONT, judged from frames (docs/render-stack.md)
+SELFTESTS += --selftest-ui-state   # Task 6: setup/shop/settings/card snapshots over the NUS vocabulary, buy/reject/settings round-trips
 # the same checks without the LLM selftest, for a checkout with no model
 ifdef NOMODEL
 SELFTESTS := $(filter-out --selftest-llm --selftest-model --selftest-look-once --selftest-nod --selftest-left-edge,$(SELFTESTS))
@@ -434,6 +436,27 @@ companion-ui-test:
 	$(CC) $(CFLAGS) $(COMPANION_UI_SRCS) -o build/companion-ui-off -lm
 	./build/companion-ui-off
 
+# Task 6: the board-side state/action API for the App pages (docs/ui-protocol.md).
+# Plain gcc, no SDL: the common engine + the sim port stubs beside the selftest;
+# a -DUI_STATE_STANDALONE_MAIN main runs the page snapshots, buy/reject and
+# settings round-trips, name passthrough and the <= 2 KB size gate.
+UI_STATE_CFLAGS := -std=c11 -O2 -I. -I../common -Wall -Wextra -Wno-unused-parameter
+UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c \
+	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
+	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
+	../common/gift.c ../common/sdgift.c ../common/swap.c ../common/shelf.c \
+	../common/backgrounds.c ../common/icons.c ../common/icons4.c ../common/vicons.c \
+	../common/audio.c ../common/sounds.c ../common/battery.c ../common/passport.c \
+	../common/link.c ../common/tank_link.c ../common/update.c ../common/wifi_nets.c \
+	../common/advanced.c ../common/boot_show.c ../common/octopus.c ../common/octo.c \
+	../common/jelly.c ../common/school.c ../common/piranha_spike.c ../common/lib_thumbs.c \
+	../common/lib_pics.c ../common/xt_notice.c persist_port_sim.c net_port_sim.c
+
+ui-state-test:
+	@mkdir -p build
+	$(CC) $(UI_STATE_CFLAGS) -DUI_STATE_STANDALONE_MAIN $(UI_STATE_SRCS) -o build/ui-state-test -lm -lpthread
+	./build/ui-state-test
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test

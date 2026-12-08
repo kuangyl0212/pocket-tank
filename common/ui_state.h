@@ -1,0 +1,74 @@
+/* ui_state.h -- Task 6: the board's half of the companion App pages.
+ *
+ * The phone owns every page (setup wizard, shop, settings, fish card); the
+ * board's panel shows the tank only (common/companion_ui.h). This layer reads
+ * the running tank's own state machines and writes compact JSON snapshots the
+ * App renders from, and applies the App's actions back through the existing
+ * wallet / setup / progression / settings / shelf APIs. It draws no pixels
+ * and invents no economy rules: every value here is one the tank already has.
+ *
+ * Framing on the NUS link (see docs/ui-protocol.md):
+ *   query   `ui setup | ui shop | ui settings | ui card <slot>`
+ *   action  `ui setup begin|back|next|pick <n>|name <text>|color <n>`
+ *           `ui buy <id>`  `ui set <key> <value>`  `ui sell <slot>`
+ *           `ui feed`  `ui clean`
+ *   reply   `UI|<which>|<json>`     (`which` = setup|shop|settings|card|tank)
+ *           `UI|err|<code>`        (`code` = the ui_err_token below)
+ *
+ * The JSON is compact, NUL terminated, holds no floating point, and never
+ * exceeds UI_RESP_CAP bytes. Multibyte text (a Chinese fish name) rides as
+ * UTF-8 bytes, passed through unchanged; the writer escapes only `"`, `\` and
+ * control characters.
+ */
+#ifndef POCKET_TANK_UI_STATE_H
+#define POCKET_TANK_UI_STATE_H
+
+#include "tank.h"
+#include <stddef.h>
+
+/* the four App-owned pages, plus the live tank (the target of feed / clean) */
+enum {
+    UI_PAGE_SETUP = 0,
+    UI_PAGE_SHOP,
+    UI_PAGE_SETTINGS,
+    UI_PAGE_CARD,
+    UI_PAGE_TANK,
+    UI_PAGE_N
+};
+
+/* action result codes. The stable token the App matches on is ui_err_token();
+ * a rejected action leaves the tank whole: it never half-applies. */
+enum {
+    UI_OK = 0,
+    UI_ERR_BAD_CMD,   /* unknown command, or a missing argument */
+    UI_ERR_BAD_ARG,   /* bad slot / item id / setting key or value */
+    UI_ERR_SHORT,     /* not enough sand dollars */
+    UI_ERR_NOT_OWNED, /* nothing sellable in that slot */
+    UI_ERR_BUSY       /* no setup flow up for that wizard action */
+};
+
+#define UI_RESP_CAP 2048  /* per-response JSON ceiling (bytes, NUL excluded) */
+
+/* compact JSON snapshot of a page. `slot` is read by UI_PAGE_CARD only.
+ * Returns UI_OK; `out` is always NUL terminated, truncated to `cap`. */
+int ui_state_json(char *out, size_t cap, int which);
+int ui_state_json_slot(char *out, size_t cap, int which, int slot);
+
+/* Dispatch one `ui <rest>` line: a query (`setup` / `shop` / `settings` /
+ * `card [slot]`) or an action. On UI_OK `out` holds the refreshed page JSON and
+ * `*page` names which page it is. On rejection returns the code, sets
+ * `*err` = the code, and leaves `out` untouched. */
+int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
+                     int *page, int *err);
+
+/* Bind the running tank the snapshots read and the actions write. The dispatch
+ * glue (NUS bridge) binds the tank once per frame; direct ui_state_json callers
+ * must bind first. */
+void ui_state_bind(tank_t *t);
+
+/* `which` token in the reply framing: setup | shop | settings | card | tank. */
+const char *ui_page_name(int which);
+/* stable error token: bad_cmd | bad_arg | short | not_owned | busy. */
+const char *ui_err_token(int code);
+
+#endif

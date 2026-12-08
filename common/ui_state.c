@@ -1,0 +1,400 @@
+/* ui_state.c -- Task 6: the board's half of the companion App pages.
+ *
+ * Platform-agnostic. Reads the running tank's existing state machines and
+ * writes compact JSON for the App to render; applies actions back through the
+ * existing wallet / setup / progression / settings APIs. No pixels, no new
+ * economy rules, no serializer library: a handful of append calls over a
+ * fixed buffer. See docs/ui-protocol.md for the pinned contract.
+ */
+#include "ui_state.h"
+
+#include "progression.h"
+#include "setup.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+
+static tank_t *s_t;   /* the bound running tank; NULL = no tank bound yet */
+
+void ui_state_bind(tank_t *t) { s_t = t; }
+
+/* ---- tiny JSON append builder ---- */
+
+typedef struct {
+    char   *s;
+    size_t  cap, len;
+} jb_t;
+
+static void jb_init(jb_t *b, char *out, size_t cap) {
+    b->s = out; b->cap = cap; b->len = 0;
+    if (cap) out[0] = '\0';
+}
+
+static void jb_put(jb_t *b, const char *fmt, ...) {
+    if (b->len >= b->cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b->s + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= b->cap - b->len) { b->len = b->cap - 1; b->s[b->len] = '\0'; return; }
+    b->len += (size_t)n;
+}
+
+/* write a JSON string: escape `"`, `\`, newline/return/tab and control chars;
+ * every other byte (including UTF-8 multibyte sequences) passes through whole. */
+static void jb_str(jb_t *b, const char *v) {
+    jb_put(b, "\"");
+    if (v) {
+        for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
+            switch (*p) {
+                case '"':  jb_put(b, "\\\""); break;
+                case '\\': jb_put(b, "\\\\"); break;
+                case '\n': jb_put(b, "\\n");  break;
+                case '\r': jb_put(b, "\\r");  break;
+                case '\t': jb_put(b, "\\t");  break;
+                default:
+                    if (*p < 0x20) jb_put(b, "\\u%04x", *p);
+                    else { char c = (char)*p; jb_put(b, "%c", c); }
+            }
+        }
+    }
+    jb_put(b, "\"");
+}
+
+/* 0..10 drive -> rounded int (drives are floats in the reflex layer) */
+static int r9(float v) { if (v < 0) v = 0; if (v > 10) v = 10; return (int)(v + 0.5f); }
+/* 0..1 personality -> rounded 0..10 */
+static int r10(float v) { if (v < 0) v = 0; if (v > 1) v = 1; return (int)(v * 10.0f + 0.5f); }
+
+/* ---- page snapshots ---- */
+
+static const char *setup_flow_token(void) {
+    if (setup_is_evolve()) return "evolve";
+    if (setup_is_lab())    return "lab";
+    if (setup_is_about()) return "about";
+    if (setup_is_rename()) return "rename";
+    if (setup_is_place())  return "place";
+    if (setup_is_birth()) {
+        int pg = setup_page();
+        if (pg == SETUP_PG_BORN)      return "born";
+        if (pg == SETUP_PG_NAME_NEW)  return "name";
+        return "family";
+    }
+    switch (setup_page()) {
+        case SETUP_PG_WELCOME:   return "welcome";
+        case SETUP_PG_BODY_A:
+        case SETUP_PG_BODY_B:    return "body";
+        case SETUP_PG_FINS_A:
+        case SETUP_PG_FINS_B:    return "fins";
+        case SETUP_PG_COLORS_A:
+        case SETUP_PG_COLORS_B:  return "color";
+        case SETUP_PG_NAME_A:
+        case SETUP_PG_NAME_B:    return "name";
+        case SETUP_PG_BUBBLES:   return "bubbles";
+        case SETUP_PG_CARE:      return "care";
+        default:                 return "";
+    }
+}
+
+static void json_setup(jb_t *b) {
+    const char *nm = "";
+    int f = setup_fish();
+    if (s_t && f >= 0 && f < s_t->n_fish) nm = s_t->fish[f].name;
+
+    jb_put(b, "{\"pending\":%s,", progression_setup_pending() ? "true" : "false");
+    jb_put(b, "\"active\":%s,", setup_active() ? "true" : "false");
+    jb_put(b, "\"page\":%d,", setup_page());
+    jb_put(b, "\"flow\":\"%s\",", setup_flow_token());
+    jb_put(b, "\"fish\":%d,", f);
+    jb_put(b, "\"newborn\":%d,", progression_newborn());
+    jb_put(b, "\"name\":");
+    jb_str(b, nm);
+    jb_put(b, "}");
+}
+
+static void json_shop(jb_t *b) {
+    const tank_t *t = s_t;
+    jb_put(b, "{\"balance\":%d,\"earned\":%d,", t ? t->sd_balance : 0, t ? t->sd_earned : 0);
+
+    jb_put(b, "\"items\":[");
+    for (int i = 0; i < SD_ITEM_COUNT; i++) {
+        const sd_item_t *it = &SD_ITEMS[i];
+        bool owned = t && (t->sd_unlocks & it->bit) != 0;
+        int stage = t ? progression_stage(t, i) : 0;
+        int next  = t ? progression_next_price(t, i) : it->price;
+        jb_put(b, "%s{", i ? "," : "");
+        jb_put(b, "\"id\":%d,", i);
+        jb_put(b, "\"name\":");  jb_str(b, it->name);
+        jb_put(b, ",\"words\":"); jb_str(b, it->words);
+        jb_put(b, ",\"price\":%d,", it->price);
+        jb_put(b, "\"owned\":%s,", owned ? "true" : "false");
+        jb_put(b, "\"stage\":%d,", stage);
+        jb_put(b, "\"stages\":%d,", progression_stages(i));
+        jb_put(b, "\"next_price\":%d", next);
+        jb_put(b, "}");
+    }
+    jb_put(b, "],");
+
+    jb_put(b, "\"breed\":{\"owned\":%s,\"price\":%d},",
+           (t && progression_breed_owned(t)) ? "true" : "false", SD_PRICE_BREED);
+    jb_put(b, "\"lab\":{\"owned\":%s,\"price\":%d},",
+           (t && progression_lab_owned(t)) ? "true" : "false", SD_PRICE_LAB);
+
+    jb_put(b, "\"fry\":{\"for_sale\":%s,\"left\":%d,\"price\":%d,\"offers\":[",
+           (t && progression_fry_for_sale(t)) ? "true" : "false",
+           progression_fry_left(), SD_PRICE_FRY);
+    for (int k = 0; k < FRY_OFFER_N; k++) {
+        fry_offer_t o;
+        progression_fry_offer(k, &o);
+        jb_put(b, "%s{", k ? "," : "");
+        jb_put(b, "\"k\":%d,", k);
+        jb_put(b, "\"sold\":%s,", o.sold ? "true" : "false");
+        jb_put(b, "\"body\":%u,", o.body);
+        jb_put(b, "\"accent\":%u", o.accent);
+        jb_put(b, "}");
+    }
+    jb_put(b, "]}");
+    jb_put(b, "}");
+}
+
+static void json_settings(jb_t *b) {
+    const tank_t *t = s_t;
+    jb_put(b, "{");
+    jb_put(b, "\"light_on\":%s,",   t && t->light_on ? "true" : "false");
+    jb_put(b, "\"light_auto\":%s,", t && t->light_auto ? "true" : "false");
+    jb_put(b, "\"light_idle_s\":%d,", t ? t->light_idle_s : 0);
+    jb_put(b, "\"screen_turned\":%s,", t && tank_screen_turned(t) ? "true" : "false");
+    jb_put(b, "\"orient_lock\":%s,", t && t->orient_lock ? "true" : "false");
+    jb_put(b, "\"autofeed_off\":%s,", t && t->autofeed_off ? "true" : "false");
+    jb_put(b, "\"trickle_off\":%s,", t && t->trickle_off ? "true" : "false");
+    jb_put(b, "\"bg\":%d,", t ? t->bg_now : 0);
+    jb_put(b, "\"version\":"); jb_str(b, version_port_string());
+    const char *hw = board_port_hw();
+    jb_put(b, ",\"board\":"); jb_str(b, hw ? hw : "");
+    jb_put(b, "}");
+}
+
+static void json_card(jb_t *b, int slot) {
+    const tank_t *t = s_t;
+    bool valid = t && slot >= 0 && slot < t->n_fish;
+    jb_put(b, "{\"valid\":%s,\"slot\":%d,", valid ? "true" : "false", slot);
+    if (!valid) { jb_put(b, "}"); return; }
+
+    const fish_t *f = &t->fish[slot];
+    jb_put(b, "\"name\":"); jb_str(b, f->name);
+    jb_put(b, ",\"stage\":"); jb_str(b, STAGE_NAMES[f->stage]);
+    jb_put(b, ",\"stage_i\":%d,", f->stage);
+    jb_put(b, "\"hunger\":%d,",     r9(f->hunger));
+    jb_put(b, "\"energy\":%d,",     r9(f->energy));
+    jb_put(b, "\"stress\":%d,",     r9(f->stress));
+    jb_put(b, "\"curiosity\":%d,",   r9(f->curiosity));
+    jb_put(b, "\"trust\":%d,",       r9(f->trust));
+    jb_put(b, "\"bold\":%d,",       r10(f->bold));
+    jb_put(b, "\"sociable\":%d,",   r10(f->sociable));
+    jb_put(b, "\"age_s\":%d,",       (int)progression_age_s(t, slot));
+    jb_put(b, "\"size\":%d,",       (int)(f->size * 100.0f + 0.5f));
+    jb_put(b, "\"color\":%u,",       f->color);
+    jb_put(b, "\"fin\":%u,",         f->fin);
+    jb_put(b, "\"accent\":%u,",      f->accent);
+    jb_put(b, "\"eaten\":%d,",       f->eaten);
+    jb_put(b, "\"eaten_player\":%d,", f->eaten_player);
+    jb_put(b, "\"evo\":%d,",         f->evo);
+    jb_put(b, "\"evo_ready\":%s,",   tank_evo_ready(f) ? "true" : "false");
+    jb_put(b, "\"sellable\":%s,",    progression_fish_sellable(t, slot) ? "true" : "false");
+    jb_put(b, "\"value\":%d",        progression_fish_value(t, slot));
+    jb_put(b, "}");
+}
+
+int ui_state_json_slot(char *out, size_t cap, int which, int slot) {
+    jb_t b;
+    jb_init(&b, out, cap);
+    switch (which) {
+        case UI_PAGE_SETUP:     json_setup(&b); break;
+        case UI_PAGE_SHOP:      json_shop(&b);  break;
+        case UI_PAGE_SETTINGS:  json_settings(&b); break;
+        case UI_PAGE_CARD:      json_card(&b, slot); break;
+        default:                jb_put(&b, "{}"); break;
+    }
+    return UI_OK;
+}
+
+int ui_state_json(char *out, size_t cap, int which) {
+    return ui_state_json_slot(out, cap, which, 0);
+}
+
+/* ---- actions ---- */
+
+static int snap_page(char *out, size_t cap, int page) {
+    return ui_state_json_slot(out, cap, page, 0);
+}
+
+static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
+                     int *page, int *err) {
+    char sub[16];
+    size_t i = 0;
+    while (*arg && *arg != ' ' && i < sizeof(sub) - 1) sub[i++] = *arg++;
+    sub[i] = '\0';
+    const char *val = arg;
+    while (*val == ' ') val++;
+
+    if (!strcmp(sub, "begin")) {
+        setup_begin(t);
+    } else if (!strcmp(sub, "back") || !strcmp(sub, "next")) {
+        if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
+        setup_activate(t, !strcmp(sub, "back") ? SETUP_HIT_BACK : SETUP_HIT_NEXT);
+    } else if (!strcmp(sub, "pick") || !strcmp(sub, "color")) {
+        if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
+        if (!setup_pick(t, atoi(val))) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    } else if (!strcmp(sub, "name")) {
+        if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
+        if (!setup_type_text(t, val)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    } else {
+        *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
+    }
+    *page = UI_PAGE_SETUP;
+    return snap_page(out, cap, UI_PAGE_SETUP);
+}
+
+static int act_buy(tank_t *t, const char *arg, char *out, size_t cap,
+                   int *page, int *err) {
+    if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+    int id = atoi(arg);
+    if (id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    if (t->sd_balance < progression_next_price(t, id)) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+    if (!progression_buy(t, id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    *page = UI_PAGE_SHOP;
+    return snap_page(out, cap, UI_PAGE_SHOP);
+}
+
+static int act_sell(tank_t *t, const char *arg, char *out, size_t cap,
+                    int *page, int *err) {
+    if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+    int slot = atoi(arg);
+    if (slot < 0 || slot >= t->n_fish) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    if (!progression_fish_sellable(t, slot)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    if (!progression_sell_fish(t, slot)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    *page = UI_PAGE_CARD;
+    return ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
+}
+
+static bool on_off(const char *v, bool on, bool off) {
+    return (!strcmp(v, "on") && on) || (!strcmp(v, "off") && off);
+}
+
+static int act_set(tank_t *t, const char *arg, char *out, size_t cap,
+                   int *page, int *err) {
+    char key[24];
+    size_t i = 0;
+    while (*arg && *arg != ' ' && i < sizeof(key) - 1) key[i++] = *arg++;
+    key[i] = '\0';
+    const char *val = arg;
+    while (*val == ' ') val++;
+
+    if (!strcmp(key, "light")) {
+        if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        bool on = !strcmp(val, "on");
+        /* take over from the idle rule, then hold the explicit on/off */
+        t->light_override = true;
+        t->light_on = on;
+        t->light_manual_off = !on;
+    } else if (!strcmp(key, "auto")) {
+        if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        bool on = !strcmp(val, "on");
+        t->light_auto = on;
+        t->light_override = false;
+        t->light_manual_off = false;
+    } else if (!strcmp(key, "screen")) {
+        if (strcmp(val, "normal") && strcmp(val, "turned")) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        tank_screen_set(t, !strcmp(val, "turned"));
+    } else if (!strcmp(key, "orient")) {
+        if (strcmp(val, "lock") && strcmp(val, "unlock")) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        tank_orient_lock(t, !strcmp(val, "lock"));
+    } else if (!strcmp(key, "autofeed")) {
+        if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        t->autofeed_off = !strcmp(val, "off");
+    } else if (!strcmp(key, "trickle")) {
+        if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        t->trickle_off = !strcmp(val, "off");
+    } else {
+        *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+    }
+    progression_settings_changed();
+    *page = UI_PAGE_SETTINGS;
+    return snap_page(out, cap, UI_PAGE_SETTINGS);
+}
+
+int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
+                      int *page, int *err) {
+    ui_state_bind(t);
+    *page = UI_PAGE_TANK;
+    *err = UI_OK;
+    if (!rest || !*rest) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+
+    char verb[16];
+    size_t i = 0;
+    while (*rest && *rest != ' ' && i < sizeof(verb) - 1) verb[i++] = *rest++;
+    verb[i] = '\0';
+    const char *arg = rest;
+    while (*arg == ' ') arg++;
+
+    if (!strcmp(verb, "setup")) {
+        if (!*arg) { *page = UI_PAGE_SETUP; return snap_page(out, cap, UI_PAGE_SETUP); }
+        return act_setup(t, arg, out, cap, page, err);
+    }
+    if (!strcmp(verb, "shop")) { *page = UI_PAGE_SHOP; return snap_page(out, cap, UI_PAGE_SHOP); }
+    if (!strcmp(verb, "settings")) { *page = UI_PAGE_SETTINGS; return snap_page(out, cap, UI_PAGE_SETTINGS); }
+    if (!strcmp(verb, "card")) {
+        int slot = *arg ? atoi(arg) : 0;
+        *page = UI_PAGE_CARD;
+        return ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
+    }
+    if (!strcmp(verb, "buy"))  return act_buy(t, arg, out, cap, page, err);
+    if (!strcmp(verb, "sell")) return act_sell(t, arg, out, cap, page, err);
+    if (!strcmp(verb, "set"))  return act_set(t, arg, out, cap, page, err);
+    if (!strcmp(verb, "feed")) {
+        tank_feed(t, TANK_W / 2.0f, 3);
+        t->trickle_off = false;
+        progression_settings_changed();
+        jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
+        *page = UI_PAGE_TANK;
+        return UI_OK;
+    }
+    if (!strcmp(verb, "clean")) {
+        memset(t->algae, 0, sizeof(t->algae));
+        t->algae_acc = 0;
+        progression_settings_changed();
+        jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
+        *page = UI_PAGE_TANK;
+        return UI_OK;
+    }
+
+    *err = UI_ERR_BAD_CMD;
+    return UI_ERR_BAD_CMD;
+}
+
+/* ---- framing tokens ---- */
+
+const char *ui_page_name(int which) {
+    switch (which) {
+        case UI_PAGE_SETUP:    return "setup";
+        case UI_PAGE_SHOP:     return "shop";
+        case UI_PAGE_SETTINGS: return "settings";
+        case UI_PAGE_CARD:     return "card";
+        case UI_PAGE_TANK:     return "tank";
+        default:               return "?";
+    }
+}
+
+const char *ui_err_token(int code) {
+    switch (code) {
+        case UI_ERR_BAD_CMD:   return "bad_cmd";
+        case UI_ERR_BAD_ARG:   return "bad_arg";
+        case UI_ERR_SHORT:     return "short";
+        case UI_ERR_NOT_OWNED: return "not_owned";
+        case UI_ERR_BUSY:      return "busy";
+        default:               return "bad_cmd";
+    }
+}

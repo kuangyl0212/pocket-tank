@@ -25,6 +25,7 @@
 #include "director.h"
 #include "progression.h"
 #include "setup.h"
+#include "ui_state.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -45,7 +46,9 @@
 static const char *TAG = "pocket-tank";
 
 #define BLE_BRIDGE_SLOTS 8      /* reply lines waiting for a notify; a fuller burst drops the oldest */
-#define BLE_BRIDGE_CAP 320      /* one reply line (the show_state rows run ~250 chars) */
+/* one reply line: the UI page snapshots are JSON up to UI_RESP_CAP bytes
+ * (docs/ui-protocol.md); the old director log rows run ~250 chars. */
+#define BLE_BRIDGE_CAP (UI_RESP_CAP + 96)
 
 static const ble_uuid128_t nus_svc_uuid =
     BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e);
@@ -316,6 +319,25 @@ static void scene_send_slow(tank_t *t) {
     if (len) notify_handle(s_scene_handle, (const char *)s_slow_buf, len);
 }
 
+/* ---- Task 6: the App page state/action API over the existing NUS link ---- */
+
+/* one `ui <rest>` line: query or action. Replies bypass the log tee so a page
+ * snapshot (up to UI_RESP_CAP bytes) is not truncated to the tee's 512-byte
+ * scratch. Framing: `UI|<which>|<json>` or `UI|err|<code>` (docs/ui-protocol.md). */
+static void bridge_ui(tank_t *t, const char *rest) {
+    char out[UI_RESP_CAP + 1];
+    int page = UI_PAGE_TANK, err = UI_OK;
+    int rc = ui_state_dispatch(t, rest, out, sizeof out, &page, &err);
+
+    char line[UI_RESP_CAP + 96];
+    int n;
+    if (rc == UI_OK)
+        n = snprintf(line, sizeof line, "UI|%s|%s\n", ui_page_name(page), out);
+    else
+        n = snprintf(line, sizeof line, "UI|err|%s\n", ui_err_token(err));
+    if (n > 0) q_push(line, n);
+}
+
 /* ---- public ---- */
 void ble_bridge_start(void) {
     esp_err_t err = nimble_port_init();
@@ -341,7 +363,10 @@ void ble_bridge_poll(tank_t *t) {
         bool got;
         portENTER_CRITICAL(&s_mux); got = ble_line_pop(line, sizeof line); portEXIT_CRITICAL(&s_mux);
         if (!got) break;
-        director_command(t, line);
+        if (!strncmp(line, "ui", 2) && (line[2] == ' ' || line[2] == '\0'))
+            bridge_ui(t, line[2] == ' ' ? line + 3 : "");
+        else
+            director_command(t, line);
     }
     bool ov;
     portENTER_CRITICAL(&s_mux); ov = ble_line_overflow_take(); portEXIT_CRITICAL(&s_mux);

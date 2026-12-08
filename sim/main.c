@@ -26477,6 +26477,7 @@ int main(int argc, char **argv) {
         if (strcmp(argv[a], "--selftest-octo-core1") == 0) { extern int selftest_octo_core1(void); return selftest_octo_core1(); }   /* selftest_octofw.c (0.4.3 audit FW-1) */
         if (strcmp(argv[a], "--selftest-octo-find") == 0) { extern int selftest_octo_find(void); return selftest_octo_find(); }   /* selftest_octofind.c (0.4.3 audit PE-1, PE-5) */
         if (strcmp(argv[a], "--selftest-octo-keep") == 0) { extern int selftest_octo_keep(void); return selftest_octo_keep(); }   /* selftest_octokeep.c (0.4.3, the octopus bought and kept) */
+        if (strcmp(argv[a], "--selftest-ui-state") == 0) { extern int selftest_ui_state(void); return selftest_ui_state(); }   /* selftest_ui_state.c (Task 6: board-side state/action API for the App pages) */
         if (strcmp(argv[a], "--selftest-crit-shelf") == 0) { extern int selftest_crit_shelf(void); return selftest_crit_shelf(); }   /* selftest_critshelf.c (0.4.2, the critter shelf) */
         if (strcmp(argv[a], "--selftest-pw") == 0) { extern int selftest_pw(void); return selftest_pw(); }   /* selftest_pw.c (0.4.3 audit, PW) */
         if (strcmp(argv[a], "--selftest-light-tap") == 0) { extern int selftest_light_tap(void); return selftest_light_tap(); }   /* selftest_light_tap.c (0.4.4) */
