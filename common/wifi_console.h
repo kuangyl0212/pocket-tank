@@ -17,7 +17,14 @@
  *                                      WIFI|connected|<ip> or WIFI|fail|<reason>
  *   wifi status                     -> WIFI|status|ip|<ip>, then WIFI|net|<ssid>
  *                                      per saved network (never a password)
- *   wifi off                        -> WIFI|off (radio down, RAM reclaimed)
+ *   wifi off                        -> starts a one-shot off job on the net
+ *                                      worker; WIFI|off lands once the teardown
+ *                                      has actually run, WIFI|fail|<reason> if it
+ *                                      refuses. A second off while one is in
+ *                                      flight answers WIFI|fail|timeout (retry
+ *                                      later, not a link expiry). The handle
+ *                                      returns at once: the tank task never waits
+ *                                      on teardown.
  *
  * Replies ride the existing tee/OUT path: the firmware side hands each line to
  * the BLE OUT sink; the host test captures it in a buffer. The App parser finds

@@ -11,7 +11,7 @@
 
 #define RAM_GATE_INTERNAL_MIN  (20 * 1024)   /* Task 13 RAM gate: 20 KB internal free after join */
 
-enum { JOB_NONE, JOB_SCAN, JOB_JOIN };
+enum { JOB_NONE, JOB_SCAN, JOB_JOIN, JOB_OFF };
 static int  s_job;
 static bool s_ram_ok;
 
@@ -66,7 +66,7 @@ static bool parse_set(const char *args, char *ssid, size_t ssid_cap, char *pass,
 /* A scan/join job is in flight: a second verb must not overwrite s_job or queue a
  * second op on the one radio. Refuse with the transient `timeout` class instead
  * of leaning on the worker to reject a busy op. */
-static bool busy(void) { return s_job == JOB_SCAN || s_job == JOB_JOIN; }
+static bool busy(void) { return s_job == JOB_SCAN || s_job == JOB_JOIN || s_job == JOB_OFF; }
 
 static void cmd_scan(wifi_console_out_fn out, void *ctx) {
     if (busy()) { say(out, ctx, "WIFI|fail|timeout"); return; }
@@ -118,9 +118,9 @@ static void cmd_status(wifi_console_out_fn out, void *ctx) {
 
 static void cmd_off(wifi_console_out_fn out, void *ctx) {
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
-    net_port_off();
-    s_job = JOB_NONE;
-    say(out, ctx, "WIFI|off");
+    if (busy()) { say(out, ctx, "WIFI|fail|timeout"); return; }   /* a second off while one is down: retry later, not queued over it */
+    net_port_off_start();                                        /* one-shot job on the net worker; the done/fail line drains in poll() */
+    s_job = JOB_OFF;
 }
 
 bool wifi_console_handle(const char *line, wifi_console_out_fn out, void *ctx) {
@@ -192,6 +192,16 @@ void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
             char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", wifi_console_reason(net_port_fail_reason()));
             say(out, ctx, line);
         } else drain_join(out, ctx);
+    } else if (s_job == JOB_OFF) {
+        const int st = net_port_off_state();
+        if (st == NET_BUSY) return;
+        s_job = JOB_NONE;
+        if (st == NET_FAILED) {
+            char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", wifi_console_reason(net_port_fail_reason()));
+            say(out, ctx, line);
+        } else {
+            say(out, ctx, "WIFI|off");
+        }
     }
 }
 

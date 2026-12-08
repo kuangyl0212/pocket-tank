@@ -117,6 +117,13 @@ int  net_port_psram_free(void);
  * clock itself; the caller applies the take() result through the boot rebase. */
 void net_port_clock_sync_start(void);
 bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us);
+/* Task 13a fix round 2: the console-driven off starts a one-shot off job on the
+ * net worker (the R23 start/take idiom): off_start() returns at once, so the
+ * tank/director task never waits on teardown; off_state() reports NET_BUSY /
+ * NET_DONE / NET_FAILED (the reason in net_port_fail_reason()). The synchronous
+ * net_port_off() stays for update mode and the boot time check. */
+void net_port_off_start(void);
+int  net_port_off_state(void);
 /* the message page's title (tests ask which message is up) */
 const char *update_message_title(void);
 const char *update_message_line1(void);

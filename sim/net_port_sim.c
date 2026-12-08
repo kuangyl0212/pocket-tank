@@ -155,6 +155,15 @@ int  net_port_sim_clock_sync_taken(void) { return s_clock_sync_taken; }
 static bool s_empty_scan;                       /* net_sim_empty_scan: a street with no AP */
 void net_sim_empty_scan(void) { s_empty_scan = true; }
 void net_sim_default_scan(void) { s_empty_scan = false; }
+/* the async off job (fix round 2): start() kicks it, the sim clock finishes it.
+ * s_off_want_fail models a radio that refuses to come down; s_off_calls proves
+ * the teardown ran exactly once. */
+static int  s_off_state = NET_IDLE;
+static bool s_off_want_fail;
+static int  s_off_calls;
+static float s_off_t;
+void net_sim_off_fail(bool fail) { s_off_want_fail = fail; }
+int  net_port_sim_off_calls(void) { return s_off_calls; }
 
 static wifi_names_t s_saw;                             /* the saved networks the last scan heard, BY NAME, fixed when the scan ends (the boards' s_saw) */
 static int s_cold;                                    /* net_sim_cold(n): the next n connects find nobody (a cold radio's first sweep misses a router) */
@@ -174,6 +183,13 @@ static const net_ap_t FAKE_APS[] = {
 #define N_FAKE ((int)(sizeof FAKE_APS / sizeof FAKE_APS[0]))
 
 void net_sim_advance(float dt) {                     /* the sim's clock */
+    if (s_off_state == NET_BUSY) {                    /* the off job runs on its own clock, off the console drain */
+        s_off_t += dt;
+        if (s_off_t >= 0.2f) {
+            if (s_off_want_fail) { s_off_state = NET_FAILED; s_err = NET_ERR_ABORTED; }
+            else { s_off_state = NET_DONE; s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; }
+        }
+    }
     if (s_state != NET_BUSY) return;
     s_t += dt;
     const char *fake = getenv("POCKET_TANK_FAKE_UPDATE");
@@ -259,7 +275,9 @@ int  net_port_check_state(const update_manifest_t **m) { if (s_op != OP_CHECK) r
 void net_port_install_start(void) { s_percent = 0; begin(OP_INSTALL); }
 int  net_port_install_state(int *percent) { if (s_op != OP_INSTALL) return NET_IDLE; *percent = s_percent; return s_state; }
 void net_port_abort(void) { if (s_state == NET_BUSY) { s_state = NET_FAILED; s_err = NET_ERR_ABORTED; } }
-void net_port_off(void) { s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; }
+void net_port_off(void) { s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; s_off_state = NET_IDLE; }
+void net_port_off_start(void) { s_off_calls++; s_off_t = 0; s_off_state = NET_BUSY; }
+int  net_port_off_state(void) { return s_off_state; }
 int  net_port_fail_reason(void) { return s_err; }
 bool net_sim_radio_on(void) { return s_radio; }
 

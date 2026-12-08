@@ -46,6 +46,8 @@ int  net_port_internal_free(void) { return -1; }
 int  net_port_psram_free(void) { return -1; }
 void net_port_clock_sync_start(void) { }
 bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) { if (unix_out) *unix_out = 0; if (at_us) *at_us = 0; return false; }
+void net_port_off_start(void) { s_state = NET_IDLE; }
+int  net_port_off_state(void) { return NET_IDLE; }
 bool net_time_sync(int64_t *unix_out, int64_t *at_us, bool quick) { (void)unix_out; (void)at_us; (void)quick; return false; }
 /* the director's bench knobs (director.c declares them itself) */
 const char *net_port_manifest_url(void) { return "(no radio)"; }

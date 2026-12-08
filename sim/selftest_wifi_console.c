@@ -34,6 +34,8 @@ void net_port_sim_set_internal_free(int bytes);
 void net_sim_empty_scan(void);
 void net_sim_default_scan(void);
 void net_sim_advance(float dt);
+void net_sim_off_fail(bool fail);
+int  net_port_sim_off_calls(void);
 const char *update_target_board(void) { return "amoled18"; }
 
 static int fails;
@@ -132,7 +134,10 @@ int main(void) {
     for (int i = 0; i < s_n; i++) CHECK(!strstr(s_lines[i], "hunter2"), "status: no password on the wire");
 
     sink_reset();
-    CHECK(console("wifi off") && has_line("WIFI|off"), "off: WIFI|off");
+    CHECK(console("wifi off"), "off: consumed");
+    net_sim_advance(0.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("WIFI|off"), "off: WIFI|off");
 
     /* ---------- E. fail-reason mapping ---------- */
     CHECK(!strcmp(wifi_console_reason(NET_ERR_PASSWORD), "auth"), "reason: PASSWORD -> auth");
@@ -206,6 +211,8 @@ int main(void) {
     /* ---------- I. disconnected status IP sentinel ---------- */
     sink_reset();
     CHECK(console("wifi off"), "off: consumed (status case)");
+    net_sim_advance(0.5f);
+    wifi_console_poll(sink, NULL);
     sink_reset();
     CHECK(console("wifi status"), "status: consumed (disconnected)");
     CHECK(has_line("WIFI|status|ip|none"), "status: disconnected reports ip|none");
@@ -222,6 +229,48 @@ int main(void) {
     net_sim_advance(1.5f);
     wifi_console_poll(sink, NULL);
     CHECK(has_line("WIFI|scan|done|0"), "busy: the original scan still completes (job not overwritten)");
+
+    /* ---------- K. async off (fix round 2): the teardown runs on the worker, the handle returns at once ---------- */
+    net_sim_off_fail(false);
+    net_port_creds_set("My Net", "hunter2");
+    sink_reset();
+    CHECK(console("wifi join"), "join: consumed (off case)");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("WIFI|connected|"), "off: joined before the off");
+
+    const int off_calls_before = net_port_sim_off_calls();
+    sink_reset();
+    const clock_t off0 = clock();
+    CHECK(console("wifi off"), "off: consumed");
+    const double off_ms = (double)(clock() - off0) * 1000.0 / CLOCKS_PER_SEC;
+    CHECK(!has_line("WIFI|off"), "off: the done token is not emitted from the draining handle");
+    CHECK(!has_line("WIFI|fail|"), "off: no failure at handle time");
+    CHECK(off_ms < 100.0, "off: the handle does not block on the teardown");
+    CHECK(net_port_sim_off_calls() == off_calls_before + 1, "off: exactly one off job started");
+
+    /* a second off while one is in flight is refused, not queued over the first */
+    sink_reset();
+    CHECK(console("wifi off"), "off: second off consumed");
+    CHECK(has_line("WIFI|fail|timeout"), "off: second off while busy -> fail|timeout");
+
+    net_sim_advance(0.5f);
+    sink_reset();
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("WIFI|off"), "off: WIFI|off emitted once the worker reports down");
+    CHECK(net_port_sim_off_calls() == off_calls_before + 1, "off: the shutdown ran exactly once");
+
+    /* a refused shutdown yields one failure token and leaves the console accepting */
+    net_sim_off_fail(true);
+    sink_reset();
+    CHECK(console("wifi off"), "off: failed case consumed");
+    net_sim_advance(0.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("WIFI|fail|"), "off: a refused shutdown answers one failure token");
+    sink_reset();
+    CHECK(console("wifi status"), "off: console still accepts status after the failure");
+    CHECK(has_line("WIFI|status|"), "off: status answered after the failed shutdown");
+    net_sim_off_fail(false);
 
     if (fails) { printf("wifi-console FAIL (%d)\n", fails); return 1; }
     printf("wifi-console: all checks passed\n");

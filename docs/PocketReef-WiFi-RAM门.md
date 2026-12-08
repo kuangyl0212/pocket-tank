@@ -95,9 +95,18 @@ path (`nj` semaphore) is **4 s**. With up to three servers the worker's look can
 linger several seconds worst case; that stalls the network worker, not the fish
 frame. A slow or silent NTP just fails this join — the next join tries again.
 
-**Busy console:** a `WIFI|fail|timeout` from a second scan/join while a job is in
-flight means "busy, retry later" — it is not a link expiry and does not mean the
-station dropped.
+**Busy console:** a `WIFI|fail|timeout` from a second scan/join/**off** while a
+job is in flight means "busy, retry later" — it is not a link expiry and does not
+mean the station dropped.
+
+**`wifi off` is async (fix round 2):** the console handle returns at once and the
+teardown runs as a one-shot job on the network worker (the same start/poll idiom as
+the clock sync), so the tank frame never waits on it. `WIFI|off` is emitted only once
+the worker has actually torn the driver down; a shutdown that does not settle ends
+in one `WIFI|fail|timeout` and the console keeps accepting commands. On the worker,
+an in-flight op is given a bounded poll (100 × 50 ms = **5 s**) before the off gives
+up; that wait occupies the worker, never the tank task. The synchronous
+`net_port_off()` is unchanged for update mode and the boot time check.
 
 Not verified on hardware: a real NTP round-trip over the companion's link, whether
 the rebase jump applies cleanly to an already loaded tank, and the RTC store on a

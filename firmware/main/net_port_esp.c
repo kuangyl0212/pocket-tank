@@ -278,7 +278,7 @@ int net_port_crew(void) { return 0; }
 #endif
 
 /* ---- the radio ---- */
-enum { OP_NONE, OP_SCAN, OP_CONNECT, OP_CHECK, OP_INSTALL, OP_CLOCK };
+enum { OP_NONE, OP_SCAN, OP_CONNECT, OP_CHECK, OP_INSTALL, OP_CLOCK, OP_OFF };
 static volatile int  s_op, s_state, s_err, s_percent;
 static volatile bool s_abort;
 static TaskHandle_t  s_task;
@@ -291,6 +291,7 @@ static esp_netif_t  *s_netif;                              /* (hosted: radio_hos
 static bool          s_up, s_connected;
 static int64_t       s_sync_u, s_sync_at;            /* the post-join NTP result, waiting for the next poll to take */
 static volatile bool s_sync_pending, s_sync_busy;
+static volatile int  s_off_state = NET_IDLE;        /* the async console off job: NET_BUSY / DONE / FAILED */
 #if NET_HOSTED
 static home_net_sta_t s_hn;                                 /* (common/home_net.h) the station's off, fail closed */
 static int           s_refuse = NET_ERR_RADIO;              /* why radio_up said no (the page's message) */
@@ -949,6 +950,41 @@ static void do_clock(void) {
     }
     s_sync_busy = false;
 }
+/* The driver teardown shared by the synchronous net_port_off() (update mode, the
+ * boot time check) and the worker's do_off(). No waiting here: the caller bound
+ * any in-flight op before this ran. */
+static void off_teardown_driver(void) {
+#if !NET_HOSTED
+    if (s_up) {
+        esp_wifi_disconnect(); esp_wifi_stop(); esp_wifi_deinit();
+        esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);
+        esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi);
+        if (s_netif) { esp_netif_destroy_default_wifi(s_netif); s_netif = NULL; }
+        esp_event_loop_delete_default();
+        s_up = false; s_connected = false;
+        ESP_LOGI(TAG, "radio off: internal heap %u KB free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    }
+#endif
+    s_op = OP_NONE; s_state = NET_IDLE; s_ip[0] = 0;
+}
+/* The async console off, on the net worker (fix round 2): the tank/director task
+ * never waits here. A bounded poll lets an in-flight op settle; if the radio
+ * still will not come down the job ends NET_FAILED instead of hanging, and the
+ * console stays accepting. Non-hosted: the worker frees its own stack when the
+ * teardown lands; the next scan/join/clock recreates it. */
+static void do_off(void) {
+#if NET_HOSTED
+    off_finish();
+    s_off_state = NET_DONE;
+#else
+    for (int i = 0; i < 100 && s_state == NET_BUSY; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    if (s_state == NET_BUSY) { s_err = NET_ERR_ABORTED; s_off_state = NET_FAILED; return; }
+    off_teardown_driver();
+    s_off_state = NET_DONE;
+    s_task = NULL;
+    vTaskDelete(NULL);
+#endif
+}
 static void worker(void *arg) {
     (void)arg;
     for (;;) {
@@ -956,6 +992,7 @@ static void worker(void *arg) {
         xTaskNotifyWait(0, 0xffffffff, &op, portMAX_DELAY);
         if (op == OP_NONE) continue;
         if (op == OP_CLOCK) { do_clock(); continue; }   /* already on the link: the sync must not gate on (or fail) the connect state */
+        if (op == OP_OFF)   { do_off(); continue; }      /* the console off: teardown on this worker, never the tank task */
 #if NET_HOSTED
         if (!radio_up()) { s_err = s_refuse; s_state = NET_FAILED; }
         else switch (op) {
@@ -1035,6 +1072,19 @@ bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) {
     if (at_us)    *at_us = s_sync_at;
     return true;
 }
+/* Fix round 2: kick the console off onto the net worker and return at once; the
+ * tank/director task never waits on teardown. off_state() reports the job's end
+ * on a later poll. One off at a time; a second start while BUSY is ignored (the
+ * console refuses it first). */
+void net_port_off_start(void) {
+    if (s_off_state == NET_BUSY) return;
+    s_abort = true; s_sync_pending = false; s_sync_busy = false;
+    s_off_state = NET_BUSY;
+    if (!s_task) xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1);
+    if (s_task) xTaskNotify(s_task, OP_OFF, eSetValueWithOverwrite);
+    else { s_err = NET_ERR_RADIO; s_off_state = NET_FAILED; }
+}
+int  net_port_off_state(void) { return s_off_state; }
 void net_port_off(void) {
     s_abort = true;
     s_sync_pending = false; s_sync_busy = false;
@@ -1056,17 +1106,6 @@ void net_port_off(void) {
         vTaskDelete(s_task); s_task = NULL;
     }
 #endif
-#if !NET_HOSTED
-    if (s_up) {
-        esp_wifi_disconnect(); esp_wifi_stop(); esp_wifi_deinit();
-        esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);
-        esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi);
-        if (s_netif) { esp_netif_destroy_default_wifi(s_netif); s_netif = NULL; }
-        esp_event_loop_delete_default();
-        s_up = false; s_connected = false;
-        ESP_LOGI(TAG, "radio off: internal heap %u KB free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
-    }
-#endif
-    s_op = OP_NONE; s_state = NET_IDLE;
-    s_ip[0] = 0;
+    off_teardown_driver();
+    s_off_state = NET_IDLE;
 }
