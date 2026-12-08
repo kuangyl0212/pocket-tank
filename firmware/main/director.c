@@ -43,6 +43,7 @@ bool net_port_set_manifest_url(const char *url);
 #include "audio.h"
 #include "notice.h"
 #include "wifi_console.h"
+#include "net_llm.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
 #include "esp_system.h"
@@ -356,6 +357,7 @@ static void rp_pin(tank_t *t) {
 }
 static void run(tank_t *t, char *line) {
     if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
+    if (net_llm_handle(line, director_wifi_out, NULL)) return;         /* Task 13c: board-direct chat (llm url/key/model/show, chat <text>) */
     if (!strncmp(line, "wifi forget", 11) && (!line[11] || line[11] == ' ')) {
         /* `wifi forget <name>` / `wifi forget ssid=<name>`: that one (the raw line: a name may hold spaces);
            `wifi forget all`: every one. No name is NOT "all" (review: a line of trailing spaces forgot everything) -
@@ -1807,6 +1809,10 @@ static bool improv_feed(uint8_t ch) {
 
 #endif   /* DIR_IMPROV */
 void director_init(void) {
+#ifdef CONFIG_POCKET_TANK_WIFI
+    extern const net_llm_seam_t *net_llm_esp_seam(void);
+    net_llm_set_seam(net_llm_esp_seam());   /* Task 13c: bind the radio/HTTP/NVS seam */
+#endif
 #if CON_OK
     if (s_ok) return;                                        /* update mode brought it up already */
     s_ok = con_install();
@@ -1881,6 +1887,7 @@ void director_poll(tank_t *t) {
     (void)t;
 #endif
     wifi_console_poll(director_wifi_out, NULL);   /* Task 13a: drain the in-flight scan/join into WIFI| lines */
+    net_llm_poll(director_wifi_out, NULL);        /* Task 13c: drain the in-flight chat turn into CHAT| lines */
     int64_t su, sat;                              /* one post-join NTP result, if the seam got one: apply through the boot rebase */
     if (wifi_console_take_clock_sync(&su, &sat)) device_clock_sync_join(su, sat);
 }

@@ -19,6 +19,11 @@ else()
     list(APPEND SRCS net_port_esp.c link_spike.c link_port_espnow.c)
 endif()
 list(APPEND SRCS "${CMAKE_CURRENT_LIST_DIR}/../../common/wifi_console.c")   # Task 13a: the on-demand wifi console (the same translation over every port)
+if(CONFIG_POCKET_TANK_WIFI)   # Task 13c: board-direct chat over the S3's own radio (core + device seam)
+    list(APPEND SRCS net_llm.c net_llm_esp.c)
+else()                        # no-radio / hosted / espnow: a plain no-wifi stub, never a link error
+    list(APPEND SRCS net_llm_stub.c)
+endif()
 if(CONFIG_POCKET_TANK_DISPLAY_SH8601)
     list(APPEND SRCS display_port_sh8601.c)
 elseif(CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI)   # the SuperMini's 1.54in 240x240 ST7789 (pt_screen.c: the fitted view)
@@ -87,7 +92,7 @@ if("${PT_POWER_BENCH}" STREQUAL "1")
 endif()
 # THE APP'S ROOM (0.4.2): the serial console, the battery log, the update page's mode, the Wi-Fi port and the tank
 # link's device side never draw a frame or run the model: compiled for size (tankcore's CMakeLists has the shared ones)
-set_source_files_properties(director.c batlog.c update_mode.c net_port_esp.c link_dev.c blackbox.c blackbox_ring.c blackbox_p4.c PROPERTIES COMPILE_OPTIONS "-Os")
+set_source_files_properties(director.c batlog.c update_mode.c net_port_esp.c link_dev.c blackbox.c blackbox_ring.c blackbox_p4.c net_llm.c net_llm_esp.c PROPERTIES COMPILE_OPTIONS "-Os")
 if(CONFIG_POCKET_TANK_RADIO_HOSTED)   # (0.4.4: lwIP joins the radio image) the radio's own cold files and the model's trailer, the
                                       # codec's start-up (the 0.4.3 size report's cut 4, without the battery, IMU and backlight polls;
                                       # not link_port_hosted.c, whose send and drain run every tick while linked)

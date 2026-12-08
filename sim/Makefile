@@ -470,6 +470,19 @@ wifi-console-test:
 	$(CC) $(WIFI_CONSOLE_CFLAGS) $(WIFI_CONSOLE_SRCS) -o build/wifi-console-test -lm
 	./build/wifi-console-test
 
+# Task 13c: the board-direct chat (R22 wire). Plain gcc, no SDL: the platform-
+# independent net_llm.c core beside a fake seam; cJSON comes from the IDF tree
+# (in-tree, no new dependency). Gates, https/https-refusal, busy, the UTF-8
+# chunk split, status/timeout mapping and the show/key privacy are pinned here.
+IDF_PATH ?= $(HOME)/esp-idf
+NET_LLM_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -I$(IDF_PATH)/components/json/cJSON -Wall -Wextra -Wno-unused-parameter
+NET_LLM_SRCS := selftest_net_llm.c ../firmware/main/net_llm.c $(IDF_PATH)/components/json/cJSON/cJSON.c
+
+net-llm-test:
+	@mkdir -p build
+	$(CC) $(NET_LLM_CFLAGS) $(NET_LLM_SRCS) -o build/net-llm-test -lm
+	./build/net-llm-test
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test
