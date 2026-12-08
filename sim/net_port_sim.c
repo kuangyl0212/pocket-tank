@@ -145,10 +145,13 @@ static bool  s_has_radio = true;                 /* build-level capability: the 
 void net_port_sim_set_radio(bool on) { s_has_radio = on; }
 static int  s_internal_override = -1;            /* >=0: the next internal_free reports this instead of the 64 KB host baseline */
 void net_port_sim_set_internal_free(int bytes) { s_internal_override = bytes; }
-static int  s_clock_sync_calls;                  /* count the post-join sync attempts (one per join in the console) */
+static int  s_clock_sync_calls;                  /* count the post-join sync starts (one per join in the console) */
+static int  s_clock_sync_taken;                   /* how many finished results take() picked up */
 static bool s_clock_sync_ok = true;             /* a selftest can model a sync that gets no answer */
+static int64_t s_sync_u, s_sync_at; static bool s_sync_pending;
 void net_port_sim_set_clock_sync(bool ok) { s_clock_sync_ok = ok; }
 int  net_port_sim_clock_sync_calls(void) { return s_clock_sync_calls; }
+int  net_port_sim_clock_sync_taken(void) { return s_clock_sync_taken; }
 static bool s_empty_scan;                       /* net_sim_empty_scan: a street with no AP */
 void net_sim_empty_scan(void) { s_empty_scan = true; }
 void net_sim_default_scan(void) { s_empty_scan = false; }
@@ -268,11 +271,15 @@ bool net_port_ip(char *out, size_t cap) {
 }
 int  net_port_internal_free(void) { return s_internal_override >= 0 ? s_internal_override : 64 * 1024; }   /* host baseline: comfortably above the 20 KB gate */
 int  net_port_psram_free(void) { return 1024 * 1024; }
-bool net_port_clock_sync(int64_t *unix_out, int64_t *at_us) {
+void net_port_clock_sync_start(void) {            /* the sim has no worker: the result is ready to take immediately, but start() still does not block */
     s_clock_sync_calls++;
-    if (!s_clock_sync_ok) { if (unix_out) *unix_out = 0; if (at_us) *at_us = 0; return false; }
-    if (unix_out) *unix_out = 1700000000LL;                 /* a fixed 2023-11-14 stamp: the host gate only checks it was handed over */
-    if (at_us) *at_us = 0;
+    if (s_clock_sync_ok) { s_sync_u = 1700000000LL; s_sync_at = 0; s_sync_pending = true; }
+}
+bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) {
+    if (!s_sync_pending) return false;
+    s_sync_pending = false; s_clock_sync_taken++;
+    if (unix_out) *unix_out = s_sync_u;
+    if (at_us)    *at_us = s_sync_at;
     return true;
 }
 static bool joined_now(const char *ssid) { return s_op == OP_CONNECT && s_state == NET_DONE && !strcmp(s_ssid, ssid); }

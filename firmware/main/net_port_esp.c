@@ -278,7 +278,7 @@ int net_port_crew(void) { return 0; }
 #endif
 
 /* ---- the radio ---- */
-enum { OP_NONE, OP_SCAN, OP_CONNECT, OP_CHECK, OP_INSTALL };
+enum { OP_NONE, OP_SCAN, OP_CONNECT, OP_CHECK, OP_INSTALL, OP_CLOCK };
 static volatile int  s_op, s_state, s_err, s_percent;
 static volatile bool s_abort;
 static TaskHandle_t  s_task;
@@ -289,6 +289,8 @@ static EventGroupHandle_t s_ev;
 static esp_netif_t  *s_netif;                              /* (hosted: radio_hosted.c keeps it) */
 #endif
 static bool          s_up, s_connected;
+static int64_t       s_sync_u, s_sync_at;            /* the post-join NTP result, waiting for the next poll to take */
+static volatile bool s_sync_pending, s_sync_busy;
 #if NET_HOSTED
 static home_net_sta_t s_hn;                                 /* (common/home_net.h) the station's off, fail closed */
 static int           s_refuse = NET_ERR_RADIO;              /* why radio_up said no (the page's message) */
@@ -313,7 +315,7 @@ static esp_https_ota_handle_t s_ota;
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = data;
-        s_disc_reason = d->reason; s_connected = false;
+        s_disc_reason = d->reason; s_connected = false; s_sync_pending = false;
         xEventGroupSetBits(s_ev, EV_DISCONNECTED);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = data;
@@ -929,12 +931,31 @@ static void off_finish(void) {
     home_net_finished(&s_hn); s_up = false; s_connected = false;
 }
 #endif
+/* Post-join NTP look, on the net worker (R23: never the tank/director task).
+ * Reuses the existing ntp_ask client; no second join, no teardown, one attempt.
+ * The result waits in s_sync_pending for net_port_clock_sync_take on a later poll. */
+static void do_clock(void) {
+    s_sync_busy = true; s_sync_pending = false;
+    if (s_connected) {
+        static const char *HOSTS[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
+        int64_t u = 0;
+        for (size_t i = 0; i < sizeof HOSTS / sizeof *HOSTS; i++) {
+            if (ntp_ask(HOSTS[i], &u)) {
+                s_sync_u = u; s_sync_at = esp_timer_get_time(); s_sync_pending = true;
+                ESP_LOGI(TAG, "clock: post-join NTP got %lld from %s", (long long)u, HOSTS[i]);
+                break;
+            }
+        }
+    }
+    s_sync_busy = false;
+}
 static void worker(void *arg) {
     (void)arg;
     for (;;) {
         uint32_t op = 0;
         xTaskNotifyWait(0, 0xffffffff, &op, portMAX_DELAY);
         if (op == OP_NONE) continue;
+        if (op == OP_CLOCK) { do_clock(); continue; }   /* already on the link: the sync must not gate on (or fail) the connect state */
 #if NET_HOSTED
         if (!radio_up()) { s_err = s_refuse; s_state = NET_FAILED; }
         else switch (op) {
@@ -999,28 +1020,24 @@ bool net_port_ip(char *out, size_t cap) {
 }
 int  net_port_internal_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
 int  net_port_psram_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM); }
-/* Task 13a fix round 1: one post-join NTP look over the link the station is on.
- * Reuses the existing ntp_ask client (the same one net_time_sync uses); no second
- * join, no teardown, one attempt per join. The three-server fallback is the same
- * single-sync list net_time_sync walks; the console does not loop a failed join. */
-bool net_port_clock_sync(int64_t *unix_out, int64_t *at_us) {
-    if (unix_out) *unix_out = 0;
-    if (at_us) *at_us = 0;
-    if (!s_connected) return false;
-    static const char *HOSTS[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
-    int64_t u = 0;
-    for (size_t i = 0; i < sizeof HOSTS / sizeof *HOSTS; i++) {
-        if (ntp_ask(HOSTS[i], &u)) {
-            if (unix_out) *unix_out = u;
-            if (at_us) *at_us = esp_timer_get_time();
-            ESP_LOGI(TAG, "clock: post-join NTP got %lld from %s", (long long)u, HOSTS[i]);
-            return true;
-        }
-    }
-    return false;
+/* R23: kick the post-join NTP look onto the net worker and return at once; the
+ * tank/director task never waits on it. take() picks up the finished result on a
+ * later poll. One attempt per join; a slow/no-answer NTP just leaves no result. */
+void net_port_clock_sync_start(void) {
+    if (!s_connected || s_sync_busy || s_sync_pending) return;
+    if (!s_task) xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1);
+    if (s_task) xTaskNotify(s_task, OP_CLOCK, eSetValueWithOverwrite);
+}
+bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) {
+    if (!s_sync_pending) return false;
+    s_sync_pending = false;
+    if (unix_out) *unix_out = s_sync_u;
+    if (at_us)    *at_us = s_sync_at;
+    return true;
 }
 void net_port_off(void) {
     s_abort = true;
+    s_sync_pending = false; s_sync_busy = false;
 #if NET_HOSTED
     /* (common/home_net.h: THE STATION OFF, FAIL CLOSED) update mode's BACK TO TANK goes on into the tank without a restart,
        so the station must be off - and the C6 unable to rejoin by itself - before the link can have the radio. The

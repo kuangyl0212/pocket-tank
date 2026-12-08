@@ -20,6 +20,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "update.h"
 #include "wifi_nets.h"
@@ -28,6 +29,7 @@
 void net_port_sim_set_radio(bool on);
 void net_port_sim_set_clock_sync(bool ok);
 int  net_port_sim_clock_sync_calls(void);
+int  net_port_sim_clock_sync_taken(void);
 void net_port_sim_set_internal_free(int bytes);
 void net_sim_empty_scan(void);
 void net_sim_default_scan(void);
@@ -141,19 +143,24 @@ int main(void) {
     CHECK(!strcmp(wifi_console_reason(NET_ERR_RADIO), "no-radio"), "reason: RADIO -> no-radio");
     CHECK(!strcmp(wifi_console_reason(NET_ERR_DOWNLOAD), "timeout"), "reason: other err -> timeout");
 
-    /* ---------- F. exactly one post-join clock sync ---------- */
+    /* ---------- F. one post-join sync, started off the draining path (R23) ---------- */
     net_port_sim_set_internal_free(-1);
     net_port_sim_set_clock_sync(true);
     net_port_creds_set("My Net", "hunter2");
     const int calls_before = net_port_sim_clock_sync_calls();
+    const int taken_before = net_port_sim_clock_sync_taken();
     sink_reset();
     CHECK(console("wifi join"), "join: consumed (clock case)");
     net_sim_advance(1.5f);
-    wifi_console_poll(sink, NULL);
+    const clock_t t0 = clock();
+    wifi_console_poll(sink, NULL);                          /* drains the join: connected/RAM, then kicks the sync worker */
+    const double drain_ms = (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC;
     CHECK(has_line("WIFI|connected|"), "join: connected (clock case)");
-    CHECK(net_port_sim_clock_sync_calls() == calls_before + 1, "clock: exactly one sync attempt after a join");
+    CHECK(net_port_sim_clock_sync_calls() == calls_before + 1, "clock: exactly one sync start after a join");
+    CHECK(net_port_sim_clock_sync_taken() == taken_before, "clock: the drain does not await the sync result");
+    CHECK(drain_ms < 100.0, "clock: the drain does not block on the sync seam");
     int64_t cu = 0, ca = 0;
-    CHECK(wifi_console_take_clock_sync(&cu, &ca) && cu > 0, "clock: a pending sync result is handed to the main clock");
+    CHECK(wifi_console_take_clock_sync(&cu, &ca) && cu > 0, "clock: the pending sync result is handed over on a later poll");
     int64_t cu2 = 0, ca2 = 0;
     CHECK(!wifi_console_take_clock_sync(&cu2, &ca2), "clock: the pending result is handed over once");
 

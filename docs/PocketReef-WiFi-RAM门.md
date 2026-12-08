@@ -36,8 +36,8 @@ are link-time binary sizes only.
 
 | Build | Config | App binary | App partition free |
 |---|---|---|---|
-| OFF (shipping default) | `CONFIG_POCKET_TANK_NO_RADIO=y`, stub port, BLE on | `0x1c9c00` | `0xe6400` (33%) |
-| ON (opt-in station) | `CONFIG_POCKET_TANK_WIFI=y`, esp station port, link stub, BLE on | `0x23c840` | `0x737c0` (17%) |
+| OFF (shipping default) | `CONFIG_POCKET_TANK_NO_RADIO=y`, stub port, BLE on | `0x1c9ba0` | `0xe6460` (33%) |
+| ON (opt-in station) | `CONFIG_POCKET_TANK_WIFI=y`, esp station port, link stub, BLE on | `0x23c8b0` | `0x73750` (17%) |
 
 The ON image carries the Wi-Fi station stack, LwIP and the concurrent BLE
 coexistence layer; the ~490 KB increase over OFF is accounted for there.
@@ -62,18 +62,23 @@ overlay): `SPIRAM=y` (octal, 80 MHz), `SPIRAM_USE_MALLOC=y`,
 `SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` (the Wi-Fi/LwIP allocations that can live
 externally are pushed to PSRAM).
 
-## Clock after a join (fix round 1)
+## Clock after a join (fix round 1, R23)
 
 The companion build does not run the boot `net_clock_boot` worker (the station
 comes up on demand, never at boot). To keep save stamps, fish age and history on
 real time, the console makes **exactly one** time-sync attempt after the join
 reports `WIFI|connected|<ip>`:
 
-- the seam `net_port_clock_sync(unix, at_us)` reuses the port's existing NTP
-  client (`ntp_ask`, the same helper `net_time_sync` uses) over the live link — no
-  second NTP client, no second join, no radio teardown. The three-server fallback
-  is the single-sync list the boot sync walks; the console does not loop a failed
-  join.
+- the seam is split in two so the waiting never touches the tank task:
+  `net_port_clock_sync_start()` returns at once and kicks the existing network
+  worker; `net_port_clock_sync_take(unix, at_us)` picks up a finished result on a
+  later poll. The drain that emits `WIFI|connected` only calls `start()` — the
+  App is told connected before any NTP wait, and a failed sync is not an error the
+  App sees.
+- the worker's NTP look reuses the port's existing client (`ntp_ask`, the same
+  helper `net_time_sync` uses) over the live link — no second NTP client, no second
+  join, no radio teardown. The three-server fallback is the single-sync list the
+  boot sync walks; the console does not loop a failed join.
 - a successful result is handed from the console to main.c's
   `device_clock_sync_join`, which stores it in the boot first-sync slots and runs
   the existing `net_clock_rebase` — `settimeofday` + `progression_clock_rebase` +
@@ -81,9 +86,18 @@ reports `WIFI|connected|<ip>`:
 - **One attempt per join, no retry.** If no server answers, or the station is not
   connected, no result is handed over and the clock stays boot-relative until the
   next successful join; that session's stamps, age and history run on boot-relative
-  time. The stub build's seam returns false: no sync is attempted there.
-- The sync runs on the director poll task; within the one attempt each NTP ask
-  blocks up to 2 s per server.
+  time. The stub build's seam starts nothing and take() returns false.
+
+**Wait times (corrected):** the NTP wait runs on the network worker, never the
+tank/director task. Per-ask timeout depends on the radio path: the companion's
+plain socket path (`ntp_ask` socket `SO_RCVTIMEO`) is **2 s**; the hosted C6 lwIP
+path (`nj` semaphore) is **4 s**. With up to three servers the worker's look can
+linger several seconds worst case; that stalls the network worker, not the fish
+frame. A slow or silent NTP just fails this join — the next join tries again.
+
+**Busy console:** a `WIFI|fail|timeout` from a second scan/join while a job is in
+flight means "busy, retry later" — it is not a link expiry and does not mean the
+station dropped.
 
 Not verified on hardware: a real NTP round-trip over the companion's link, whether
 the rebase jump applies cleanly to an already loaded tank, and the RTC store on a

@@ -14,8 +14,6 @@
 enum { JOB_NONE, JOB_SCAN, JOB_JOIN };
 static int  s_job;
 static bool s_ram_ok;
-static int64_t s_sync_unix, s_sync_at;
-static bool    s_sync_pending;
 
 static void say(wifi_console_out_fn out, void *ctx, const char *line) {
     if (out && line) out(line, ctx);
@@ -122,7 +120,6 @@ static void cmd_off(wifi_console_out_fn out, void *ctx) {
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
     net_port_off();
     s_job = JOB_NONE;
-    s_sync_pending = false;
     say(out, ctx, "WIFI|off");
 }
 
@@ -170,12 +167,12 @@ static void drain_join(wifi_console_out_fn out, void *ctx) {
     if (internal >= 0) { snprintf(line, sizeof line, "RAM|internal|%d", internal); say(out, ctx, line); }
     if (psram >= 0)    { snprintf(line, sizeof line, "RAM|psram|%d", psram);       say(out, ctx, line); }
     s_ram_ok = internal >= 0 && internal >= RAM_GATE_INTERNAL_MIN;
-    /* One time-sync attempt over the live link, right after the join. The seam
-     * reuses the port's existing NTP client; one attempt, no retry. A failed
-     * answer leaves no pending result - the next join can try again, this one
-     * does not loop. The firmware side applies the result through the boot rebase. */
-    int64_t u = 0, at = 0;
-    if (net_port_clock_sync(&u, &at)) { s_sync_unix = u; s_sync_at = at; s_sync_pending = true; }
+    /* One time-sync attempt over the live link, right after the join. start()
+     * returns at once: the NTP look runs on the network worker, so this drain (and
+     * the tank frame) is never blocked on it. One attempt, no retry; a failed
+     * answer leaves no result - the next join can try again, this one does not
+     * loop. The firmware side applies the take() result through the boot rebase. */
+    net_port_clock_sync_start();
 }
 
 void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
@@ -201,9 +198,5 @@ void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
 bool wifi_console_ram_ok(void) { return s_ram_ok; }
 
 bool wifi_console_take_clock_sync(int64_t *unix_out, int64_t *at_us) {
-    if (!s_sync_pending) return false;
-    s_sync_pending = false;
-    if (unix_out) *unix_out = s_sync_unix;
-    if (at_us)    *at_us = s_sync_at;
-    return true;
+    return net_port_clock_sync_take(unix_out, at_us);
 }

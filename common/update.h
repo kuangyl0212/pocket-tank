@@ -110,12 +110,13 @@ bool net_port_has_radio(void);
 bool net_port_ip(char *out, size_t cap);
 int  net_port_internal_free(void);
 int  net_port_psram_free(void);
-/* One post-join time sync over the live link: reuses the port's existing NTP
- * client (no second client). *unix_out = seconds, *at_us = the esp_timer reading
- * then (add what has passed since). One attempt, no retry: false means the
- * caller must not loop on it. The port does not set the system clock itself; the
- * caller applies the result through the boot rebase path. */
-bool net_port_clock_sync(int64_t *unix_out, int64_t *at_us);
+/* Post-join time sync (R23): start() returns at once - the NTP look runs on the
+ * network worker, never on the tank/director task. take() picks up a finished
+ * result on a later poll. Reuses the port's existing NTP client (no second
+ * client); one attempt per join, no retry. The port does not set the system
+ * clock itself; the caller applies the take() result through the boot rebase. */
+void net_port_clock_sync_start(void);
+bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us);
 /* the message page's title (tests ask which message is up) */
 const char *update_message_title(void);
 const char *update_message_line1(void);
