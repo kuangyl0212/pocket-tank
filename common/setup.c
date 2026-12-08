@@ -1101,6 +1101,23 @@ void setup_activate(tank_t *t, int id) {
     setup_activate_in(t, id);
     lab_out(t);
 }
+/* the phone's mirror drives the flow (0.5): a swatch pick as a tap on it (BODY / FINS /
+   COLORS share the swatch row), and a whole name typed at once (the wheel's letters, but
+   from a keyboard). Both answer only on the page they belong to */
+bool setup_pick(tank_t *t, int k) {
+    if (!s_active || !page_is_look() || k < 0 || k >= LOOK_N) return false;
+    s_tap_press = true; setup_activate_in(t, SETUP_HIT_BODY0 + k); s_tap_press = false;
+    return true;
+}
+bool setup_type_text(tank_t *t, const char *s) {
+    if (!s_active || !page_is_name() || !s || !*s) return false;
+    char *nm = page_name(t); int n = 0;
+    for (const char *p = s; *p && n < FISH_NAME_MAX; p++)
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) nm[n++] = (char)(*p | 0x20);
+    if (!n) return false;
+    nm[n] = 0; s_typed = true;
+    return true;
+}
 static void setup_activate_in(tank_t *t, int id) {
     if (!s_active || !id) return;
     if (s_sdg) { sdg_activate(t, id); return; }

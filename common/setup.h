@@ -94,6 +94,8 @@ void setup_begin_about(tank_t *t, int fish);
    carries it - the companion app renders a card for the page that is up. */
 bool setup_mirror_active(void);           /* a setup page is up (any flow) */
 int  setup_mirror_page(void);             /* SETUP_PG_* while active, -1 when none */
+bool setup_pick(tank_t *t, int k);        /* (0.5, the phone's mirror) a swatch pick on the look page: true = taken */
+bool setup_type_text(tank_t *t, const char *s);   /* ... a whole name typed at once on a name page: true = taken */
 /* THE PARAGON'S REVEAL (0.4.3): the page for a fish whose three parts are rolled (tank_evo_ready): the shells spin and
    land one by one the first time, then CHOOSE ONE - a tile to try it on, KEEP THIS asked twice, LATER keeps the same
    three. Closed, the fish's card comes back (setup_take_renamed) */

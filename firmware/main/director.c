@@ -1232,14 +1232,18 @@ static void run(tank_t *t, char *line) {
         ESP_LOGI(TAG, "stats card %s%s", who >= 0 ? "up: " : "down", who >= 0 ? t->fish[who].name : "");
 #endif
     } else if (!strcmp(c, "setup")) {
-#ifdef TANK_P4
-        if (argc > 1 && (!strcmp(argv[1], "next") || !strcmp(argv[1], "back"))) {     /* a page on, or back, as a tap on NEXT / BACK (the bench) */
+        if (argc > 1 && (!strcmp(argv[1], "next") || !strcmp(argv[1], "sel") || !strcmp(argv[1], "back"))) {
+            /* a page on (NEXT, or SEL as the go / done button), or back, as a tap on it (the bench, the phone's mirror) */
             if (!setup_active()) { ESP_LOGW(TAG, "no setup flow is up (`setup` first)"); return; }
-            setup_activate(t, argv[1][0] == 'n' ? SETUP_HIT_NEXT : SETUP_HIT_BACK);
+            setup_activate(t, argv[1][0] == 'b' ? SETUP_HIT_BACK : SETUP_HIT_NEXT);
             ESP_LOGI(TAG, "setup: page %d%s", setup_page(), setup_active() ? "" : " (the flow is over)");
-        } else
-#endif
-        if (argc > 1 && !strcmp(argv[1], "off")) { setup_cancel(t); ESP_LOGI(TAG, "setup panel dropped%s", progression_setup_pending() || progression_newborn() >= 0 ? " (still owed: it returns at the next boot)" : ""); }
+        } else if (argc > 1 && !strcmp(argv[1], "pick") && argc > 2) {   /* pick <k>: a swatch on the look page (the mirror's palette) */
+            if (!setup_pick(t, atoi(argv[2]))) { ESP_LOGW(TAG, "pick: no look page is up (BODY / FINS / COLORS)"); return; }
+            ESP_LOGI(TAG, "setup: swatch %d on page %d", atoi(argv[2]), setup_page());
+        } else if (argc > 1 && !strcmp(argv[1], "name") && argc > 2) {   /* name <text>: the name page's keyboard, typed at once */
+            if (!setup_type_text(t, argv[2])) { ESP_LOGW(TAG, "name: no name page is up"); return; }
+            ESP_LOGI(TAG, "setup: name typed on page %d (NEXT keeps it)", setup_page());
+        } else if (argc > 1 && !strcmp(argv[1], "off")) { setup_cancel(t); ESP_LOGI(TAG, "setup panel dropped%s", progression_setup_pending() || progression_newborn() >= 0 ? " (still owed: it returns at the next boot)" : ""); }
         else if (argc > 1 && !strcmp(argv[1], "done")) {   /* setup done: every welcome owed given, as if named on the glass (staging) */
             setup_cancel(t); int n = 0;
             while (progression_newborn() >= 0 && n < N_FISH_MAX) { progression_newborn_done(t); n++; }
