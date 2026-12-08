@@ -52,6 +52,7 @@ Responses after `feed` / `clean` target the live tank: `UI|tank|{}`.
 | `ui sell <slot>`                          | sell the fish at `slot`                         | `card`    |
 | `ui feed`                                 | drop pellets at tank centre                     | `tank`    |
 | `ui clean`                                | wipe the algae film off the glass               | `tank`    |
+| `ui touch <x> <y>`                        | tap the tank view at panel point, 0..239 each   | `tank`    |
 
 ### `set` keys and values
 
@@ -69,6 +70,13 @@ masks with `TANK_WORN`, so on the SuperMini companion build it is a no-op and
 `screen_turned` reads `false`; the App should not offer a working flipped
 toggle there. Light and auto changes go through the tank's own light setters,
 the same owner the panel uses.
+
+`ui touch <x> <y>` delivers a tap from the phone's 448 x 448 tank view. The
+coordinates are panel integers 0..239 (the view maps 448 world to 240 panel,
+origin top-left, y offset 0). The board maps the panel point to world space and
+performs one synthetic press, held a single frame and released; there is no
+hold or drag gesture over the link. A non-numeric or out-of-range coordinate
+replies `UI|err|bad_arg`.
 
 ## Error codes
 

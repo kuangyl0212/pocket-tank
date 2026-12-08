@@ -401,6 +401,35 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
         *page = UI_PAGE_TANK;
         rc = UI_OK;
+    } else if (!strcmp(verb, "touch")) {
+        /* `touch <panel_x> <panel_y>`: a tap from the phone's tank view. Panel
+         * integers 0..239; the port maps to world space and performs one
+         * synthetic press, held a frame and released. */
+        const char *p = arg;
+        while (*p == ' ') p++;
+        const char *qx = p;
+        while (*p && *p != ' ') p++;
+        char xtok[16];
+        size_t nx = (size_t)(p - qx);
+        if (nx >= sizeof xtok) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        memcpy(xtok, qx, nx); xtok[nx] = '\0';
+        while (*p == ' ') p++;
+        const char *qy = p;
+        while (*p && *p != ' ') p++;
+        char ytok[16];
+        size_t ny = (size_t)(p - qy);
+        if (ny >= sizeof ytok) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        memcpy(ytok, qy, ny); ytok[ny] = '\0';
+        if (*p) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }   /* trailing garbage */
+        long x, y;
+        if (!strict_int(xtok, &x) || !strict_int(ytok, &y) ||
+            x < 0 || x > 239 || y < 0 || y > 239) {
+            *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+        }
+        if (!ui_port_panel_tap(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
+        *page = UI_PAGE_TANK;
+        rc = UI_OK;
     }
 
     if (rc != UI_OK && *err == UI_OK) *err = rc;

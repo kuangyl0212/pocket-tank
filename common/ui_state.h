@@ -11,7 +11,7 @@
  *   query   `ui setup | ui shop | ui settings | ui card <slot>`
  *   action  `ui setup begin|back|next|pick <n>|name <text>|color <n>`
  *           `ui buy <id>`  `ui set <key> <value>`  `ui sell <slot>`
- *           `ui feed`  `ui clean`
+ *           `ui feed`  `ui clean`  `ui touch <x> <y>`
  *   reply   `UI|<which>|<json>`     (`which` = setup|shop|settings|card|tank)
  *           `UI|err|<code>`        (`code` = the ui_err_token below)
  *
@@ -68,6 +68,13 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
  * glue (NUS bridge) binds the tank once per frame; direct ui_state_json callers
  * must bind first. */
 void ui_state_bind(tank_t *t);
+
+/* A tap from the companion App on the 240 x 240 panel (`ui touch <x> <y>`):
+ * the port maps the panel point to tank world space and performs one synthetic
+ * press on the live tank - held a single frame, then released through the same
+ * touch path the panel's own chip feeds. False when the point is off the glass.
+ * Implemented per port (device: the touch-port seam; host: the sim twin). */
+bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y);
 
 /* `which` token in the reply framing: setup | shop | settings | card | tank. */
 const char *ui_page_name(int which);

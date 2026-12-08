@@ -24,7 +24,9 @@
 #include "tank.h"
 #include "progression.h"
 #include "setup.h"
+#include "advisor.h"
 #include "ui_state.h"
+#include "pt_screen.h"
 
 static tank_t T;
 static int fails;
@@ -300,7 +302,7 @@ static int selftest_name_utf8(void) {
     fresh_tank();
     setup_begin_rename(&T, 0);
     CHECK(setup_active(), "rename page open for the name test");
-    int page, err; char resp[MAX_RESP], buf[MAX_RESP];
+    int page, err; char resp[MAX_RESP];
 
     /* (a) a two-CJK name travels through untouched, byte-identical */
     const char *cn = "小蓝";
@@ -336,6 +338,55 @@ static int selftest_name_utf8(void) {
     CHECK(!setup_type_text(&T, "   "), "blank name rejected");
 
     setup_cancel(&T);
+    return fails - start;
+}
+
+/* Item 1: a tap from the phone (`ui touch <x> <y>`) reaches the live tank.
+ * Panel 0..239 -> square world via pt_panel_to_world; one press held a single
+ * frame, then released; bad coordinates are bad_arg. */
+static int selftest_touch(void) {
+    int start = fails;
+    fresh_tank();
+    int page, err; char resp[MAX_RESP];
+
+    /* (a) an interior panel point lands at the world point the port helper gives */
+    int ex, ey;
+    CHECK(pt_panel_to_world(10, 20, &ex, &ey), "panel 10,20 maps inside the glass");
+    int rc = ui_state_dispatch(&T, "touch 10 20", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch 10 20 accepted");
+    CHECK(page == UI_PAGE_TANK, "touch targets the tank page");
+    CHECK((int)T.tap_x == ex && (int)T.tap_y == ey, "tap landed at the mapped world point");
+
+    /* (b) corners: 0,0 -> world 0,0; 239,239 -> the clamped max world point */
+    int e0x, e0y, e1x, e1y;
+    CHECK(pt_panel_to_world(0, 0, &e0x, &e0y), "panel 0,0 maps inside the glass");
+    CHECK(e0x == 0 && e0y == 0, "panel 0,0 maps to world 0,0");
+    CHECK(pt_panel_to_world(239, 239, &e1x, &e1y), "panel 239,239 maps inside the glass");
+    CHECK(e1x >= 0 && e1x < PT_WORLD_W && e1y >= 0 && e1y < PT_WORLD_H,
+          "corner maps inside the clamped world bounds");
+    /* the bottom-right corner registers a tap at the helper's own point */
+    rc = ui_state_dispatch(&T, "touch 239 239", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch 239,239 accepted");
+    CHECK((int)T.tap_x == e1x && (int)T.tap_y == e1y, "corner tap landed at the max world point");
+    /* the top-left corner is a surface point: accepted, never a stuck press */
+    rc = ui_state_dispatch(&T, "touch 0 0", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch 0,0 accepted");
+
+    /* (c) out-of-range / non-numeric / missing operand -> bad_arg */
+    rc = ui_state_dispatch(&T, "touch 300 5", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "touch out of range: bad_arg");
+    rc = ui_state_dispatch(&T, "touch x 5", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "touch non-numeric x: bad_arg");
+    rc = ui_state_dispatch(&T, "touch 5", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "touch missing y: bad_arg");
+
+    /* (d) the press releases after the next tick: the tank is not stuck pressed */
+    fresh_tank();
+    rc = ui_state_dispatch(&T, "touch 100 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch before the release check accepted");
+    CHECK(T.drag_active, "the synthetic press holds a frame before release");
+    tank_tick(&T, 1.0f / 30.0f, advisor_rules);
+    CHECK(!T.hold_active && !T.drag_active, "press released after the next tick");
     return fails - start;
 }
 
@@ -446,6 +497,7 @@ int selftest_ui_state(void) {
     fails += selftest_actions();
     fails += selftest_extra();
     fails += selftest_name_utf8();
+    fails += selftest_touch();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

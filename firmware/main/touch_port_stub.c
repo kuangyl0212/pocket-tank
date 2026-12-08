@@ -1,4 +1,21 @@
 #include "touch_port.h"
+#include "pt_screen.h"
+#include "ui_state.h"
+
+/* The companion App's synthetic panel tap (`ui touch <x> <y>`). The stub has
+ * no touch chip, so this is the injection seam the real port's poll stands in
+ * for: map the panel point to world space, then press -> one frame down ->
+ * release, the same press/drag/tap sequence the touchhost feeds the common
+ * engine. No hold/drag gesture. */
+bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    tank_touch_press(t);
+    tank_touch_drag(t, (float)wx, (float)wy);   /* one frame, finger down */
+    tank_touch_tap(t, (float)wx, (float)wy);    /* release: the synthetic tap */
+    return true;
+}
+
 bool touch_port_init(void) { return false; }
 bool touch_port_deep_sleep(void) { return false; }
 void touch_port_poll(tank_t *t) { (void)t; }

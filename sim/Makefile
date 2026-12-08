@@ -440,7 +440,7 @@ companion-ui-test:
 # Plain gcc, no SDL: the common engine + the sim port stubs beside the selftest;
 # a -DUI_STATE_STANDALONE_MAIN main runs the page snapshots, buy/reject and
 # settings round-trips, name passthrough and the <= 2 KB size gate.
-UI_STATE_CFLAGS := -std=c11 -O2 -I. -I../common -Wall -Wextra -Wno-unused-parameter
+UI_STATE_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
 UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c \
 	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
 	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
@@ -450,7 +450,8 @@ UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c \
 	../common/link.c ../common/tank_link.c ../common/update.c ../common/wifi_nets.c \
 	../common/advanced.c ../common/boot_show.c ../common/octopus.c ../common/octo.c \
 	../common/jelly.c ../common/school.c ../common/piranha_spike.c ../common/lib_thumbs.c \
-	../common/lib_pics.c ../common/xt_notice.c persist_port_sim.c net_port_sim.c
+	../common/lib_pics.c ../common/xt_notice.c ui_port_sim.c ../firmware/main/pt_screen.c \
+	persist_port_sim.c net_port_sim.c
 
 ui-state-test:
 	@mkdir -p build
