@@ -7,9 +7,15 @@ idf_component_register(
     SRCS "${COMMON}/tank.c" "${COMMON}/advisor.c" "${COMMON}/render.c" "${COMMON}/backgrounds.c" "${COMMON}/icons.c" "${COMMON}/vicons.c" "${COMMON}/icons4.c" "${COMMON}/progression.c" "${COMMON}/setup.c"
          "${COMMON}/audio.c" "${COMMON}/notice.c" "${COMMON}/sounds.c" "${COMMON}/battery.c" "${COMMON}/update.c" "${COMMON}/wifi_nets.c" "${COMMON}/advanced.c" "${COMMON}/shelf.c" "${COMMON}/boot_show.c" "${COMMON}/passport.c" "${COMMON}/link.c" "${COMMON}/tank_link.c" "${COMMON}/collection.c" "${COMMON}/gift.c" "${COMMON}/sdgift.c" "${COMMON}/swap.c" "${COMMON}/jelly.c" "${COMMON}/octo.c" "${COMMON}/octopus.c" "${COMMON}/school.c" "${COMMON}/piranha_spike.c" "${COMMON}/lib_thumbs.c" "${COMMON}/lib_pics.c" "${COMMON}/xt_notice.c"
          "persist_port_esp.c" "rtc_port_pcf85063.c"
-    INCLUDE_DIRS "${COMMON}" "."
+         "${COMMON}/tank_snapshot.c" "${COMMON}/miniz/miniz.c" "${COMMON}/miniz/miniz_tdef.c" "${COMMON}/miniz/miniz_tinfl.c"
+    INCLUDE_DIRS "${COMMON}" "${COMMON}/miniz" "."
     PRIV_REQUIRES nvs_flash esp_driver_i2c esp_partition
 )
+# vendored miniz: only the mz_* one-shot zlib stream API is used; drop the zlib
+# compat-name wrappers (unused), and the 32-bit range checks that only fire on
+# xtensa (upstream code left untouched).
+set_source_files_properties("${COMMON}/miniz/miniz.c" "${COMMON}/miniz/miniz_tdef.c" "${COMMON}/miniz/miniz_tinfl.c"
+    PROPERTIES COMPILE_OPTIONS "-DMINIZ_NO_ZLIB_COMPATIBLE_NAMES;-Wno-type-limits")
 # POP_CAP (the keeper's 5-fish cap) is common/tank.h's, the same for the sim and every board: never defined here
 # (tank.h stops a build that does). N_FISH_MAX stays 6, the array bound.
 target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -ffast-math)

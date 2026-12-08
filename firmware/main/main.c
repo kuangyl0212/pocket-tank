@@ -35,6 +35,7 @@
 #include "imu_port.h"
 #include "director.h"
 #include "ble_bridge.h"
+#include "ble_tank.h"
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
 #include "radio_hosted.h"
 #include "home_net.h"
@@ -2405,6 +2406,7 @@ static void tank_task(void *arg) {
           if (uq != kept_uq) { nvs_u8_put("uq", uq); kept_uq = uq; } }
         touch_port_poll(&tank);
         director_poll(&tank);
+        ble_tank_offer(&tank);            /* Task 3: snapshot the live tank into the one-slot BLE handoff */
         ble_bridge_poll(&tank);            /* the companion app's BLE console bridge (ble_bridge.h) */
         link_dev_poll(&tank);              /* the tank link with ghost fish, while `link on` (docs/tank-link-0.4.md) */
         int ans = touch_port_confirm_take();

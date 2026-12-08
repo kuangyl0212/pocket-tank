@@ -21,6 +21,7 @@
 #include "ble_line.h"
 #include "ble_scene.h"
 #include "ble_stat.h"
+#include "ble_tank.h"
 #include "director.h"
 #include "progression.h"
 #include "setup.h"
@@ -61,12 +62,17 @@ static const ble_uuid128_t scene_svc_uuid =
     BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x07, 0x00, 0x40, 0x6e);
 static const ble_uuid128_t scene_chr_uuid =
     BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x08, 0x00, 0x40, 0x6e);
+/* TANK (Task 3): the real tank state, PTK1 frames at 15 Hz (6e40000c / 6e40000d) */
+static const ble_uuid128_t tank_svc_uuid =
+    BLE_UUID128_INIT(0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x0c, 0x00, 0x40, 0x6e);
+static const ble_uuid128_t tank_chr_uuid =
+    BLE_UUID128_INIT(0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x0d, 0x00, 0x40, 0x6e);
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
-static bool s_out_notify, s_stat_notify, s_scene_notify;
-static uint16_t s_out_handle, s_stat_handle, s_scene_handle;
+static bool s_out_notify, s_stat_notify, s_scene_notify, s_tank_notify;
+static uint16_t s_out_handle, s_stat_handle, s_scene_handle, s_tank_handle;
 static char s_last_stat[192];
 static int s_frames;
 static int64_t s_stat_last;
@@ -164,6 +170,12 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
           { .uuid = &scene_chr_uuid.u, .access_cb = out_access,   /* notify-only: same empty read path */
             .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_scene_handle },
           { 0 } } },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY,
+      .uuid = &tank_svc_uuid.u,
+      .characteristics = (struct ble_gatt_chr_def[]) {
+          { .uuid = &tank_chr_uuid.u, .access_cb = out_access,    /* notify-only: PTK1 snapshot chunks */
+            .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_tank_handle },
+          { 0 } } },
     { 0 },
 };
 
@@ -181,7 +193,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "ble: disconnected (reason %d)", event->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
-        s_out_notify = s_stat_notify = s_scene_notify = false;
+        s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = false;
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);
         adv_start();                                               /* keep serving */
         break;
@@ -190,6 +202,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         if (event->subscribe.attr_handle == s_stat_handle) s_stat_notify = event->subscribe.cur_notify != 0;
         if (event->subscribe.attr_handle == s_scene_handle) { s_scene_notify = event->subscribe.cur_notify != 0;
             s_scene_motion_last = s_scene_slow_last = 0; }          /* a fresh subscriber gets both frames at once */
+        if (event->subscribe.attr_handle == s_tank_handle) s_tank_notify = event->subscribe.cur_notify != 0;
         break;
     default:
         break;
@@ -365,6 +378,10 @@ void ble_bridge_poll(tank_t *t) {
             scene_send_slow(t);
         }
     }
+
+    /* TANK (Task 3): real tank-state PTK1 frames at 15 Hz, drained from the
+     * one-slot handoff main.c fills under the tank loop; never the live tank_t. */
+    ble_tank_poll((uint32_t)(esp_timer_get_time() / 1000), s_conn, s_tank_handle, s_tank_notify);
 
     s_frames++;                                                    /* 1 Hz stat */
     int64_t now = esp_timer_get_time();
