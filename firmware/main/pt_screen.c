@@ -2,8 +2,13 @@
  * partition the world exactly, so the frame is a true box downsample. */
 #include "pt_screen.h"
 
+#ifdef TANK_240SQ
+#define VIEW_H 240          /* 448 * 240 / 448 = 240: the square fills the panel, no bars */
+#define VIEW_Y 0
+#else
 #define VIEW_H 197          /* 368 * 240 / 448 = 197.14 -> 197 */
 #define VIEW_Y ((PT_PANEL_H - VIEW_H) / 2)   /* 21, 22 rows below */
+#endif
 
 /* round(n * total / out), integer */
 static int rnd(int n, int total, int out) { return (n * total + out / 2) / out; }

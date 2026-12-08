@@ -422,6 +422,18 @@ snapshot-test:
 	$(CC) $(SNAPSHOT_CFLAGS) $(SNAPSHOT_SRCS) -o build/snapshot-test -lm
 	./build/snapshot-test
 
+# Task 5: the board-page companion-UI policy, built and run twice - flag on
+# (CONFIG_POCKET_TANK_COMPANION_UI=1: the panel shows the tank only) and off
+# (the board keeps drawing its own pages). Plain gcc, no SDL.
+COMPANION_UI_SRCS := selftest_companion_ui.c ../common/companion_ui.c
+
+companion-ui-test:
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DCONFIG_POCKET_TANK_COMPANION_UI=1 $(COMPANION_UI_SRCS) -o build/companion-ui-on -lm
+	./build/companion-ui-on
+	$(CC) $(CFLAGS) $(COMPANION_UI_SRCS) -o build/companion-ui-off -lm
+	./build/companion-ui-off
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test

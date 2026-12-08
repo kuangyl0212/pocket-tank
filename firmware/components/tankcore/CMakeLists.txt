@@ -63,6 +63,11 @@ endif()
 if(CONFIG_POCKET_TANK_SQUARE)  # the square's 480 x 480 tank
     target_compile_definitions(${COMPONENT_LIB} PUBLIC TANK_SQUARE)
 endif()
+if(CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI)  # the SuperMini's straight 448x448 square world (R11): the App's native
+                                                  # renderer and snapshot decoder are built for this 7600-byte tank_t layout.
+                                                  # PUBLIC: every component that sees tank.h must see the same world.
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC TANK_240SQ)
+endif()
 if(CONFIG_POCKET_TANK_P4)      # the P4 home tank's 640 x 400 world
     target_compile_definitions(${COMPONENT_LIB} PUBLIC TANK_P4)
 endif()

@@ -33,6 +33,10 @@ CONFIG_POCKET_TANK_DISPLAY_ST7789_SUPERMINI=y
 CONFIG_POCKET_TANK_TOUCH_FT3168=n
 CONFIG_POCKET_TANK_AUDIO_ES8311=n
 
+# ---- companion UI: the App owns every page; this panel shows the tank only.
+#      The setup/shop/settings state machines still tick and save (Task 5). ----
+CONFIG_POCKET_TANK_COMPANION_UI=y
+
 # ---- no radio: no Wi-Fi, no update page, no tank link, no internet time.
 #      (the 4 MB image has no room for the stack, and this board has no use for it)
 CONFIG_POCKET_TANK_NO_RADIO=y

@@ -1,5 +1,6 @@
 set(SRCS main.c director.c brightness.c batlog.c codec_port.c advisor_llm_esp.c battery_port_axp2101.c imu_port_qmi8658.c
-         update_mode.c model_trailer.c link_dev.c)
+         update_mode.c model_trailer.c link_dev.c
+         "${CMAKE_CURRENT_LIST_DIR}/../../common/companion_ui.c")
 if(NOT CONFIG_POCKET_TANK_P4)   # THE BLACK BOX and THE I2C BUS GUARD (0.4.3): the pocket boards only. The big screens have never run them (blackbox.h)
     list(APPEND SRCS blackbox.c blackbox_ring.c i2c_guard.c)
 else()                           # (0.4.4) the big screens: the breadcrumb alone, in RTC memory (blackbox_p4.c)

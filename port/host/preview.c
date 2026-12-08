@@ -1,5 +1,6 @@
 /* Host preview: renders the real tank (common/render.c) into an RGB565
- * frame, writes the 448x368 world and the 240x240 fitted panel view as PPM.
+ * frame, writes the world (TANK_W x TANK_H; 448x368 landscape or 448x448
+ * square with -DTANK_240SQ) and the 240x240 fitted panel view as PPM.
  *   ./preview_240 [ticks] [outdir]
  * No SDL, no model: the rules advisor drives the fish, as on a board with
  * no model partition.

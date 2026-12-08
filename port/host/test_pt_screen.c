@@ -15,21 +15,32 @@ static int g_fail = 0;
         }                                                                 \
     } while (0)
 
-/* The fitted view: the 448x368 world at the panel's full width, centred.
- * 240/448 = 0.535714... -> 197 rows, 21 above, 22 below. */
+/* The fitted view. Landscape (448x368): full width, centred, 240/448 =
+ * 0.535714... -> 197 rows, 21 above, 22 below. Square (TANK_240SQ, 448x448):
+ * one scale both axes, the view fills the 240x240 panel, no bars. */
 static void test_view_rect_fits_and_centres(void) {
     pt_rect_t r = pt_view_rect();
     CHECK(r.x == 0);
     CHECK(r.w == PT_PANEL_W);
+#ifdef TANK_240SQ
+    CHECK(r.h == 240);
+    CHECK(r.y == 0);
+#else
     CHECK(r.h == 197);
     CHECK(r.y == 21);
-    CHECK(r.y + r.h <= PT_PANEL_H);
     CHECK((PT_PANEL_H - (r.y + r.h)) - r.y <= 1);   /* bottom bar vs top: at most 1 px apart */
+#endif
+    CHECK(r.y + r.h <= PT_PANEL_H);
 }
 
 /* Row 21 is the world's first row; 217 its last; 20 and 218 are letterbox. */
 static void test_letterbox_rows(void) {
     int wx = -1, wy = -1;
+#ifdef TANK_240SQ
+    CHECK(pt_panel_to_world(10, 0, &wx, &wy));
+    CHECK(wy == 0);
+    CHECK(pt_panel_to_world(10, 239, &wx, &wy));
+#else
     CHECK(!pt_panel_to_world(10, 20, &wx, &wy));
     CHECK(pt_panel_to_world(10, 21, &wx, &wy));
     CHECK(wy == 0);
@@ -37,6 +48,7 @@ static void test_letterbox_rows(void) {
     CHECK(wy >= PT_WORLD_H - 2);   /* the row shows the world\x27s last two */
     CHECK(!pt_panel_to_world(10, 218, &wx, &wy));
     CHECK(!pt_panel_to_world(10, 239, &wx, &wy));
+#endif
 }
 
 /* The panel's columns must partition the world's: every world column used
@@ -95,7 +107,11 @@ static void test_roundtrip_within_two_pixels(void) {
             int px, py;
             pt_world_to_panel(wx, wy, &px, &py);
             CHECK(px >= 0 && px < PT_PANEL_W);
+#ifdef TANK_240SQ
+            CHECK(py >= 0 && py < 240);
+#else
             CHECK(py >= 21 && py < 218);
+#endif
             int bx, by;
             CHECK(pt_panel_to_world(px, py, &bx, &by));
             CHECK(bx - wx <= 2 && wx - bx <= 2);
