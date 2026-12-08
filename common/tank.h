@@ -35,6 +35,12 @@
 #define TANK_W 480
 #define TANK_H 480
 #endif
+#ifdef TANK_240SQ                /* the 1.54" 240 x 240 ST7789 (SuperMini, 2026-12-08): a STRAIGHT square - the
+                                 * rectangle's 448 world height grown to 448, no corner arcs, so the panel is the
+                                 * tank 1:1 and the pages float in 40 px of water above and below */
+#define TANK_W 448
+#define TANK_H 448
+#endif
 #ifdef TANK_P4                  /* the HOME TANK (Waveshare ESP32-P4-WIFI6-Touch-LCD-10.1, 2026-10-12): the 1280 x 800 IPS glass
                                  * px for px (Strato, on the first 2x picture: "everything feels too large ... the fish should feel
                                  * like the same fish when they move from a small tank to a larger tank"): every sprite the size it
@@ -264,6 +270,12 @@ typedef enum { VEG_KIND_GRASS, VEG_KIND_SWORD } veg_kind_t;
 #define ALGAE_CELL 20
 #define ALGAE_COLS 24
 #define ALGAE_ROWS 24
+#elif defined(TANK_240SQ)                      /* the straight 448 square: 22 x 22 cells of 20 px = 484, under the
+                                                * save's 644; 20 px at 240 px is 9.6 panel px, the 1.8's 16 px fine
+                                                * enough for the film to read */
+#define ALGAE_CELL 20
+#define ALGAE_COLS 22
+#define ALGAE_ROWS 22
 #elif defined(TANK_P4)                         /* the home tank: 32 x 20 cells of 40 px = 640, the glass exactly - the save keeps 644, so
                                                 * the cells are coarse here (6.8 mm on this glass against the 1.8's 1.3) */
 #define ALGAE_CELL 40
@@ -283,6 +295,8 @@ typedef enum { VEG_KIND_GRASS, VEG_KIND_SWORD } veg_kind_t;
 #ifdef TANK_WATCH
 #define VEG_SEG_PX 4.3f
 #elif defined(TANK_SQUARE)                     /* ... and the square's 112 px taller: 107 x 4.2 from y 464, the tip at 14 */
+#define VEG_SEG_PX 4.2f
+#elif defined(TANK_240SQ)                      /* the straight square's 448 px: 107 x 4.2 from y 448, the tip at 0 */
 #define VEG_SEG_PX 4.2f
 #elif defined(TANK_P4)                         /* the home tank is 800 tall: 107 x 7.2 from y 784, the tip at 14 - growth 1 reaches the
                                                 * surface here as on every board (the rule the gestures and the selftests hold to), tall
