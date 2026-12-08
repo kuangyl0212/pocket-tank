@@ -42,6 +42,7 @@ bool net_port_set_manifest_url(const char *url);
 #endif
 #include "audio.h"
 #include "notice.h"
+#include "wifi_console.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
 #include "esp_system.h"
@@ -84,6 +85,9 @@ static int  con_read(uint8_t *p, int n) { return usb_serial_jtag_read_bytes(p, n
 #endif
 
 static const char *TAG = "director";
+/* Task 13a: a WIFI| reply line rides the existing tee (TAG "director"); the
+ * console owns the line, this just hands it to the BLE OUT/log path. */
+static void director_wifi_out(const char *line, void *ctx) { (void)ctx; ESP_LOGI(TAG, "%s", line); }
 static void *pk_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }   /* (pkcheck's scratch frame) */
 static void pk_free(void *p) { heap_caps_free(p); }
 
@@ -334,22 +338,6 @@ static void help(void) {   /* the list lives on the computer since 0.4.2 (the ap
     ESP_LOGI(TAG, "help: the command list is in tools/director_help.txt - run tools/director.py help");
 }
 
-/* `wifi set ssid=<name> pass=<secret>`: the raw line, since a name or a
- * passphrase may hold spaces (everything after "pass=" is the passphrase).
- * 0.4.2: it ADDS (up to three are kept, common/wifi_nets.h; a name already
- * saved takes the new passphrase; a fourth takes the place of the one used
- * longest ago - the port's log line names it) */
-static void wifi_set_raw(const char *args) {
-    const char *sp = strstr(args, "ssid="), *pp = strstr(args, " pass=");
-    if (!sp) { ESP_LOGW(TAG, "wifi set ssid=<name> pass=<secret> (pass= may be left out for an open network)"); return; }
-    char ssid[NET_SSID_MAX + 1] = "", pass[NET_PASS_MAX + 1] = "", gone[NET_SSID_MAX + 1] = "";
-    const char *s0 = sp + 5, *s1 = pp && pp > s0 ? pp : s0 + strlen(s0);
-    wifi_name_arg(ssid, s0, (int)(s1 - s0));                 /* the spaces round the name go (as `wifi forget` reads it), the ones inside stay */
-    if (pp) snprintf(pass, sizeof pass, "%s", pp + 6);
-    if (!ssid[0]) { ESP_LOGW(TAG, "wifi set: empty name"); return; }
-    const bool full = net_port_creds_replaces(ssid, gone);   /* three saved and this is a fourth: said here too */
-    if (net_port_creds_set(ssid, pass) && full) ESP_LOGW(TAG, "wifi set: three were saved - %s REPLACED %s (the one used longest ago)", ssid, gone);
-}
 #if DIR_IMPROV
 static void imp_dump(void);
 #endif
@@ -367,7 +355,7 @@ static void rp_pin(tank_t *t) {
     }
 }
 static void run(tank_t *t, char *line) {
-    if (!strncmp(line, "wifi set ", 9)) { wifi_set_raw(line + 9); return; }
+    if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
     if (!strncmp(line, "wifi forget", 11) && (!line[11] || line[11] == ' ')) {
         /* `wifi forget <name>` / `wifi forget ssid=<name>`: that one (the raw line: a name may hold spaces);
            `wifi forget all`: every one. No name is NOT "all" (review: a line of trailing spaces forgot everything) -
@@ -1892,6 +1880,7 @@ void director_poll(tank_t *t) {
 #else
     (void)t;
 #endif
+    wifi_console_poll(director_wifi_out, NULL);   /* Task 13a: drain the in-flight scan/join into WIFI| lines */
 }
 
 /* The BLE companion bridge's entry (Task A3): one console line, the exact

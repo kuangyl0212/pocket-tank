@@ -458,6 +458,18 @@ ui-state-test:
 	$(CC) $(UI_STATE_CFLAGS) -DUI_STATE_STANDALONE_MAIN $(UI_STATE_SRCS) -o build/ui-state-test -lm -lpthread
 	./build/ui-state-test
 
+# Task 13a: the on-demand S3 radio over the BLE console (R20 wire, R21 parse).
+# Plain gcc, no SDL: common/wifi_console.c beside the sim net port. The no-radio
+# contract, the raw set parse, scan/join/status/off replies and the RAM gate
+# line are pinned here.
+WIFI_CONSOLE_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+WIFI_CONSOLE_SRCS := selftest_wifi_console.c ../common/wifi_console.c ../common/wifi_nets.c net_port_sim.c
+
+wifi-console-test:
+	@mkdir -p build
+	$(CC) $(WIFI_CONSOLE_CFLAGS) $(WIFI_CONSOLE_SRCS) -o build/wifi-console-test -lm
+	./build/wifi-console-test
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test
