@@ -1330,6 +1330,7 @@ void  tank_moved(tank_t *t);
  * tap reads the light the press found here. A tap with no press before it (the director, a test) reads the light as it is. */
 void  tank_touch_press(tank_t *t);
 void  tank_toggle_light(tank_t *t);
+void  tank_light_manual_set(tank_t *t, bool on);  /* explicit manual on/off, taking over from the idle rule */
 void  tank_light_auto(tank_t *t);
 /* the light is off (0.4.2, Bananna's 5 am fry; the dark holds notices): t->night, and at a boot - where no tick has
  * computed it yet (tank_init leaves it false) - the keeper's double-tap state the save brought back. The one notion of

@@ -118,14 +118,25 @@ static void fresh_tank(void) {
     ui_state_bind(&T);
 }
 
+/* a well-formed object snapshot: opens and closes with braces, no leading clip. */
+static bool looks_json(const char *s) {
+    while (*s == ' ' || *s == '\n') s++;
+    if (*s != '{') return false;
+    const char *e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\n')) e--;
+    return e > s && e[-1] == '}';
+}
+
 static size_t g_size[UI_PAGE_N];
 
 static int selftest_pages(void) {
+    int start = fails;
     char buf[MAX_RESP];
     long v; bool b; char s[128];
 
     /* --- setup snapshot --- */
     CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETUP) == UI_OK, "setup json ok");
+    CHECK(looks_json(buf), "setup: snapshot is a closed JSON object");
     g_size[UI_PAGE_SETUP] = strlen(buf);
     CHECK(g_size[UI_PAGE_SETUP] <= 2048, "setup snapshot <= 2 KB");
     CHECK(j_bool(buf, "pending", &b), "setup: pending bool");
@@ -138,6 +149,7 @@ static int selftest_pages(void) {
 
     /* --- shop snapshot --- */
     CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SHOP) == UI_OK, "shop json ok");
+    CHECK(looks_json(buf), "shop: snapshot is a closed JSON object");
     g_size[UI_PAGE_SHOP] = strlen(buf);
     CHECK(g_size[UI_PAGE_SHOP] <= 2048, "shop snapshot <= 2 KB");
     CHECK(j_int(buf, "balance", &v), "shop: balance int");
@@ -155,6 +167,7 @@ static int selftest_pages(void) {
 
     /* --- settings snapshot --- */
     CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS) == UI_OK, "settings json ok");
+    CHECK(looks_json(buf), "settings: snapshot is a closed JSON object");
     g_size[UI_PAGE_SETTINGS] = strlen(buf);
     CHECK(g_size[UI_PAGE_SETTINGS] <= 2048, "settings snapshot <= 2 KB");
     CHECK(j_bool(buf, "light_on", &b), "settings: light_on bool");
@@ -168,6 +181,7 @@ static int selftest_pages(void) {
 
     /* --- fish card snapshot --- */
     CHECK(ui_state_json_slot(buf, sizeof buf, UI_PAGE_CARD, 0) == UI_OK, "card json ok");
+    CHECK(looks_json(buf), "card: snapshot is a closed JSON object");
     g_size[UI_PAGE_CARD] = strlen(buf);
     CHECK(g_size[UI_PAGE_CARD] <= 2048, "card snapshot <= 2 KB");
     CHECK(j_bool(buf, "valid", &b), "card: valid bool");
@@ -182,10 +196,11 @@ static int selftest_pages(void) {
     /* an out-of-range slot reports invalid, never crashes. */
     CHECK(ui_state_json_slot(buf, sizeof buf, UI_PAGE_CARD, 99) == UI_OK, "card bad slot json ok");
     CHECK(j_bool(buf, "valid", &b) && !b, "card: bad slot invalid");
-    return fails;
+    return fails - start;
 }
 
 static int selftest_actions(void) {
+    int start = fails;
     char resp[MAX_RESP], buf[MAX_RESP];
     int page, err; long bal = 0, after = 0; bool b = false;
 
@@ -215,6 +230,31 @@ static int selftest_actions(void) {
     /* --- rejected: unknown command -> UI_ERR_BAD_CMD --- */
     rc = ui_state_dispatch(&T, "frobnicate", resp, sizeof resp, &page, &err);
     CHECK(rc != UI_OK && err == UI_ERR_BAD_CMD, "unknown command: bad_cmd");
+
+    /* --- strict argument parse: garbage must not collapse to 0 --- */
+    rc = ui_state_dispatch(&T, "buy xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "buy non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "sell xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "sell non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "card xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "card non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "setup pick xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "pick non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "setup color xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "color non-numeric: bad_arg");
+
+    /* --- missing required argument -> bad_cmd; malformed value -> bad_arg --- */
+    rc = ui_state_dispatch(&T, "set", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_CMD, "set with no key: bad_cmd");
+    rc = ui_state_dispatch(&T, "set light", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "set light with no value: bad_arg");
+
+    /* --- not_owned rejection leaves the wallet whole --- */
+    progression_sd_grant(&T, 500);
+    long owned_wallet = T.sd_balance;
+    rc = ui_state_dispatch(&T, "buy 0", resp, sizeof resp, &page, &err);   /* plant already owned */
+    CHECK(rc != UI_OK && err == UI_ERR_NOT_OWNED, "re-buy owned item: not_owned");
+    CHECK(T.sd_balance == owned_wallet, "not_owned rejection left the wallet whole");
 
     /* --- settings toggle: off then on, read back through the snapshot --- */
     progression_sd_grant(&T, 500);
@@ -250,7 +290,107 @@ static int selftest_actions(void) {
     CHECK(!strcmp(ui_err_token(UI_ERR_NOT_OWNED), "not_owned"), "err token: not_owned");
     CHECK(!strcmp(ui_err_token(UI_ERR_BUSY), "busy"), "err token: busy");
     CHECK(!strcmp(ui_err_token(UI_ERR_BAD_CMD), "bad_cmd"), "err token: bad_cmd");
-    return fails;
+    return fails - start;
+}
+
+static int selftest_extra(void) {
+    int start = fails;
+    char resp[MAX_RESP], buf[MAX_RESP];
+    int page, err; bool b = false;
+
+    fresh_tank();
+
+    /* --- valid sell: a third fish leaves and the wallet rises --- */
+    while (T.n_fish < 3) { if (tank_add_fish(&T, 0, 1) < 0) break; }
+    progression_newborn_done(&T);
+    int s = T.n_fish - 1;
+    CHECK(progression_fish_sellable(&T, s), "a third fish is sellable in this gate");
+    if (progression_fish_sellable(&T, s)) {
+        long before = T.sd_balance; int n0 = T.n_fish;
+        char cmd[16]; snprintf(cmd, sizeof cmd, "sell %d", s);
+        int rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+        CHECK(rc == UI_OK && page == UI_PAGE_CARD, "valid sell accepted");
+        CHECK(T.n_fish == n0 - 1, "sell removed the fish");
+        CHECK(T.sd_balance > before, "sell paid the wallet");
+    }
+
+    /* --- feed / clean accepted on the tank page --- */
+    int rc = ui_state_dispatch(&T, "feed", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_TANK, "feed accepted");
+    rc = ui_state_dispatch(&T, "clean", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_TANK, "clean accepted");
+
+    /* --- non-autofeed setting keys round-trip through the snapshot --- */
+    rc = ui_state_dispatch(&T, "set orient lock", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set orient lock accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "orient_lock", &b) && b, "orient lock reads back true");
+    rc = ui_state_dispatch(&T, "set orient unlock", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set orient unlock accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "orient_lock", &b) && !b, "orient unlock reads back false");
+
+    rc = ui_state_dispatch(&T, "set trickle off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set trickle off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "trickle_off", &b) && b, "trickle off reads back true");
+    rc = ui_state_dispatch(&T, "set trickle on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set trickle on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "trickle_off", &b) && !b, "trickle on reads back false");
+
+    rc = ui_state_dispatch(&T, "set auto off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set auto off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_auto", &b) && !b, "auto off reads back false");
+    rc = ui_state_dispatch(&T, "set auto on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set auto on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_auto", &b) && b, "auto on reads back true");
+
+    rc = ui_state_dispatch(&T, "set light off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set light off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_on", &b) && !b, "light off reads back false");
+    rc = ui_state_dispatch(&T, "set light on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set light on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_on", &b) && b, "light on reads back true");
+
+    /* --- setup happy path: begin -> next -> name -> next --- */
+    rc = ui_state_dispatch(&T, "setup begin", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "setup begin accepted");
+    bool named = false;
+    for (int k = 0; k < 12; k++) {
+        int pg = setup_page();
+        if (pg == SETUP_PG_NAME_A || pg == SETUP_PG_NAME_B) { named = true; break; }
+        rc = ui_state_dispatch(&T, "setup next", resp, sizeof resp, &page, &err);
+        CHECK(rc == UI_OK, "setup next advances");
+    }
+    CHECK(named, "setup reached a name page");
+    rc = ui_state_dispatch(&T, "setup name BUB", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "setup name typed on the name page");
+    rc = ui_state_dispatch(&T, "setup next", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "setup next after name");
+    setup_cancel(&T);
+
+    /* --- card with the slot omitted defaults to slot 0 --- */
+    rc = ui_state_dispatch(&T, "card", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_CARD, "card omitted slot accepted");
+    CHECK(j_bool(resp, "valid", &b) && b, "card omitted slot shows fish 0");
+
+    /* --- overflow: a snapshot that does not fit says `big`, no clipped body --- */
+    char tiny[24];
+    int big_rc = ui_state_json_slot(tiny, sizeof tiny, UI_PAGE_SHOP, 0);
+    CHECK(big_rc == UI_ERR_BIG, "over-cap snapshot rejected as big");
+    CHECK(tiny[0] != '{', "big reply carries no partial JSON body");
+    CHECK(!strcmp(ui_err_token(UI_ERR_BIG), "big"), "err token: big");
+
+    /* every OK snapshot on the full cap is a closed JSON object */
+    char full[MAX_RESP];
+    CHECK(ui_state_json(full, sizeof full, UI_PAGE_SHOP) == UI_OK && looks_json(full),
+          "shop on full cap is a closed object");
+    return fails - start;
 }
 
 int selftest_ui_state(void) {
@@ -258,6 +398,7 @@ int selftest_ui_state(void) {
     fails = 0;
     fails += selftest_pages();
     fails += selftest_actions();
+    fails += selftest_extra();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

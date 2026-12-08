@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <errno.h>
 
 static tank_t *s_t;   /* the bound running tank; NULL = no tank bound yet */
 
@@ -25,22 +26,27 @@ void ui_state_bind(tank_t *t) { s_t = t; }
 typedef struct {
     char   *s;
     size_t  cap, len;
+    bool    overflow;   /* a snapshot would not fit: no partial body is emitted */
 } jb_t;
 
 static void jb_init(jb_t *b, char *out, size_t cap) {
-    b->s = out; b->cap = cap; b->len = 0;
+    b->s = out; b->cap = cap; b->len = 0; b->overflow = false;
     if (cap) out[0] = '\0';
 }
 
 static void jb_put(jb_t *b, const char *fmt, ...) {
-    if (b->len >= b->cap) return;
+    if (b->overflow || !b->cap) return;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(b->s + b->len, b->cap - b->len, fmt, ap);
+    int n = vsnprintf(NULL, 0, fmt, ap);   /* required length first */
     va_end(ap);
     if (n < 0) return;
-    if ((size_t)n >= b->cap - b->len) { b->len = b->cap - 1; b->s[b->len] = '\0'; return; }
-    b->len += (size_t)n;
+    const size_t need = (size_t)n;
+    if (b->len + need > b->cap - 1) { b->overflow = true; return; }
+    va_start(ap, fmt);
+    vsnprintf(b->s + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    b->len += need;
 }
 
 /* write a JSON string: escape `"`, `\`, newline/return/tab and control chars;
@@ -68,6 +74,19 @@ static void jb_str(jb_t *b, const char *v) {
 static int r9(float v) { if (v < 0) v = 0; if (v > 10) v = 10; return (int)(v + 0.5f); }
 /* 0..1 personality -> rounded 0..10 */
 static int r10(float v) { if (v < 0) v = 0; if (v > 1) v = 1; return (int)(v * 10.0f + 0.5f); }
+
+/* strict integer parse: the whole argument must be one non-negative decimal
+ * number, no garbage prefix/suffix, no overflow. `atoi` collapses `xyz` to 0,
+ * which the API must not do. Callers bound the range. */
+static bool strict_int(const char *s, long *out) {
+    if (!s || !*s) return false;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0') return false;
+    *out = v;
+    return true;
+}
 
 /* ---- page snapshots ---- */
 
@@ -218,6 +237,10 @@ int ui_state_json_slot(char *out, size_t cap, int which, int slot) {
         case UI_PAGE_CARD:      json_card(&b, slot); break;
         default:                jb_put(&b, "{}"); break;
     }
+    if (b.overflow) {                          /* did not fit: no clipped body */
+        if (cap) out[0] = '\0';
+        return UI_ERR_BIG;
+    }
     return UI_OK;
 }
 
@@ -246,8 +269,10 @@ static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
         if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
         setup_activate(t, !strcmp(sub, "back") ? SETUP_HIT_BACK : SETUP_HIT_NEXT);
     } else if (!strcmp(sub, "pick") || !strcmp(sub, "color")) {
+        long k;
+        if (!strict_int(val, &k) || k < 0 || k >= LOOK_N) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
         if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
-        if (!setup_pick(t, atoi(val))) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (!setup_pick(t, (int)k)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
     } else if (!strcmp(sub, "name")) {
         if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
         if (!setup_type_text(t, val)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
@@ -261,10 +286,10 @@ static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
 static int act_buy(tank_t *t, const char *arg, char *out, size_t cap,
                    int *page, int *err) {
     if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
-    int id = atoi(arg);
-    if (id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-    if (t->sd_balance < progression_next_price(t, id)) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
-    if (!progression_buy(t, id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    long id;
+    if (!strict_int(arg, &id) || id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    if (t->sd_balance < progression_next_price(t, (int)id)) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+    if (!progression_buy(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
     *page = UI_PAGE_SHOP;
     return snap_page(out, cap, UI_PAGE_SHOP);
 }
@@ -272,12 +297,12 @@ static int act_buy(tank_t *t, const char *arg, char *out, size_t cap,
 static int act_sell(tank_t *t, const char *arg, char *out, size_t cap,
                     int *page, int *err) {
     if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
-    int slot = atoi(arg);
-    if (slot < 0 || slot >= t->n_fish) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-    if (!progression_fish_sellable(t, slot)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
-    if (!progression_sell_fish(t, slot)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    long slot;
+    if (!strict_int(arg, &slot) || slot < 0 || slot >= t->n_fish) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    if (!progression_fish_sellable(t, (int)slot)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    if (!progression_sell_fish(t, (int)slot)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
     *page = UI_PAGE_CARD;
-    return ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
+    return ui_state_json_slot(out, cap, UI_PAGE_CARD, (int)slot);
 }
 
 static bool on_off(const char *v, bool on, bool off) {
@@ -293,19 +318,21 @@ static int act_set(tank_t *t, const char *arg, char *out, size_t cap,
     const char *val = arg;
     while (*val == ' ') val++;
 
+    if (!*key) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+
     if (!strcmp(key, "light")) {
         if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-        bool on = !strcmp(val, "on");
-        /* take over from the idle rule, then hold the explicit on/off */
-        t->light_override = true;
-        t->light_on = on;
-        t->light_manual_off = !on;
+        tank_light_manual_set(t, !strcmp(val, "on"));
     } else if (!strcmp(key, "auto")) {
         if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-        bool on = !strcmp(val, "on");
-        t->light_auto = on;
-        t->light_override = false;
-        t->light_manual_off = false;
+        if (!strcmp(val, "on")) {
+            int choice = tank_light_choice(t);
+            tank_light_choice_set(t, choice > 0 ? choice : 1);
+            tank_light_auto(t);
+        } else {
+            tank_light_choice_set(t, 0);
+            tank_light_auto(t);
+        }
     } else if (!strcmp(key, "screen")) {
         if (strcmp(val, "normal") && strcmp(val, "turned")) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
         tank_screen_set(t, !strcmp(val, "turned"));
@@ -331,6 +358,7 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
     ui_state_bind(t);
     *page = UI_PAGE_TANK;
     *err = UI_OK;
+    int rc = UI_ERR_BAD_CMD;
     if (!rest || !*rest) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
 
     char verb[16];
@@ -341,38 +369,42 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
     while (*arg == ' ') arg++;
 
     if (!strcmp(verb, "setup")) {
-        if (!*arg) { *page = UI_PAGE_SETUP; return snap_page(out, cap, UI_PAGE_SETUP); }
-        return act_setup(t, arg, out, cap, page, err);
-    }
-    if (!strcmp(verb, "shop")) { *page = UI_PAGE_SHOP; return snap_page(out, cap, UI_PAGE_SHOP); }
-    if (!strcmp(verb, "settings")) { *page = UI_PAGE_SETTINGS; return snap_page(out, cap, UI_PAGE_SETTINGS); }
-    if (!strcmp(verb, "card")) {
-        int slot = *arg ? atoi(arg) : 0;
+        if (!*arg) { *page = UI_PAGE_SETUP; rc = snap_page(out, cap, UI_PAGE_SETUP); }
+        else rc = act_setup(t, arg, out, cap, page, err);
+    } else if (!strcmp(verb, "shop")) {
+        *page = UI_PAGE_SHOP; rc = snap_page(out, cap, UI_PAGE_SHOP);
+    } else if (!strcmp(verb, "settings")) {
+        *page = UI_PAGE_SETTINGS; rc = snap_page(out, cap, UI_PAGE_SETTINGS);
+    } else if (!strcmp(verb, "card")) {
+        int slot = 0;
+        if (*arg) {
+            long v;
+            if (!strict_int(arg, &v) || v < 0 || v >= t->n_fish) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+            slot = (int)v;
+        }
         *page = UI_PAGE_CARD;
-        return ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
-    }
-    if (!strcmp(verb, "buy"))  return act_buy(t, arg, out, cap, page, err);
-    if (!strcmp(verb, "sell")) return act_sell(t, arg, out, cap, page, err);
-    if (!strcmp(verb, "set"))  return act_set(t, arg, out, cap, page, err);
-    if (!strcmp(verb, "feed")) {
+        rc = ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
+    } else if (!strcmp(verb, "buy"))  { rc = act_buy(t, arg, out, cap, page, err); }
+    else if (!strcmp(verb, "sell")) { rc = act_sell(t, arg, out, cap, page, err); }
+    else if (!strcmp(verb, "set"))  { rc = act_set(t, arg, out, cap, page, err); }
+    else if (!strcmp(verb, "feed")) {
         tank_feed(t, TANK_W / 2.0f, 3);
         t->trickle_off = false;
         progression_settings_changed();
         jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
         *page = UI_PAGE_TANK;
-        return UI_OK;
-    }
-    if (!strcmp(verb, "clean")) {
+        rc = UI_OK;
+    } else if (!strcmp(verb, "clean")) {
         memset(t->algae, 0, sizeof(t->algae));
         t->algae_acc = 0;
         progression_settings_changed();
         jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
         *page = UI_PAGE_TANK;
-        return UI_OK;
+        rc = UI_OK;
     }
 
-    *err = UI_ERR_BAD_CMD;
-    return UI_ERR_BAD_CMD;
+    if (rc != UI_OK && *err == UI_OK) *err = rc;
+    return rc;
 }
 
 /* ---- framing tokens ---- */
@@ -395,6 +427,7 @@ const char *ui_err_token(int code) {
         case UI_ERR_SHORT:     return "short";
         case UI_ERR_NOT_OWNED: return "not_owned";
         case UI_ERR_BUSY:      return "busy";
+        case UI_ERR_BIG:       return "big";
         default:               return "bad_cmd";
     }
 }

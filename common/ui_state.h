@@ -40,17 +40,20 @@ enum {
  * a rejected action leaves the tank whole: it never half-applies. */
 enum {
     UI_OK = 0,
-    UI_ERR_BAD_CMD,   /* unknown command, or a missing argument */
+    UI_ERR_BAD_CMD,   /* unknown command, or a missing required argument */
     UI_ERR_BAD_ARG,   /* bad slot / item id / setting key or value */
     UI_ERR_SHORT,     /* not enough sand dollars */
     UI_ERR_NOT_OWNED, /* nothing sellable in that slot */
-    UI_ERR_BUSY       /* no setup flow up for that wizard action */
+    UI_ERR_BUSY,      /* no setup flow up for that wizard action */
+    UI_ERR_BIG        /* the snapshot did not fit the 2 KB envelope */
 };
 
 #define UI_RESP_CAP 2048  /* per-response JSON ceiling (bytes, NUL excluded) */
 
 /* compact JSON snapshot of a page. `slot` is read by UI_PAGE_CARD only.
- * Returns UI_OK; `out` is always NUL terminated, truncated to `cap`. */
+ * On UI_OK `out` holds a closed, NUL-terminated JSON object that fits `cap`.
+ * On UI_ERR_BIG the snapshot would not fit: `out` holds no partial body
+ * (NUL terminated), and the caller replies `UI|err|big`. */
 int ui_state_json(char *out, size_t cap, int which);
 int ui_state_json_slot(char *out, size_t cap, int which, int slot);
 
@@ -68,7 +71,7 @@ void ui_state_bind(tank_t *t);
 
 /* `which` token in the reply framing: setup | shop | settings | card | tank. */
 const char *ui_page_name(int which);
-/* stable error token: bad_cmd | bad_arg | short | not_owned | busy. */
+/* stable error token: bad_cmd | bad_arg | short | not_owned | busy | big. */
 const char *ui_err_token(int code);
 
 #endif

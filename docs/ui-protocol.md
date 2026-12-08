@@ -18,6 +18,14 @@ response. Strings are UTF-8; only `"`, `\`, `\n`, `\r`, `\t` and control
 characters are escaped. Multibyte text (a Chinese fish name) rides through as
 UTF-8 bytes unchanged.
 
+**Headroom and overflow.** The shop page is the largest snapshot: 1976 bytes
+against the 2048-byte envelope (~72 bytes spare at the current catalogue). A
+snapshot that would not fit is *never* clipped: the board replies `UI|err|big`
+and emits no partial body. The App must not try to parse a clipped object; on
+`big` it keeps the last good page and retries on the next refresh. If the
+catalogue or the fish-card fields grow enough to break that headroom, the
+envelope (or the page split) must be revisited rather than silently truncated.
+
 Responses after `feed` / `clean` target the live tank: `UI|tank|{}`.
 
 ## Queries
@@ -49,12 +57,18 @@ Responses after `feed` / `clean` target the live tank: `UI|tank|{}`.
 
 | `key`      | `value`            | Effect                         |
 |------------|--------------------|--------------------------------|
-| `light`    | `on` / `off`       | lamp lit / off                 |
-| `auto`     | `on` / `off`       | auto lamp schedule             |
-| `screen`   | `normal` / `turned` | panel orientation flipped       |
+| `light`    | `on` / `off`       | lamp lit / off (manual override) |
+| `auto`     | `on` / `off`       | auto lamp schedule on / manual |
+| `screen`   | `normal` / `turned` | panel orientation flipped      |
 | `orient`   | `lock` / `unlock`  | rotation lock                  |
 | `autofeed` | `on` / `off`      | auto feeding enabled / disabled |
 | `trickle` | `on` / `off`      | trickle feeding enabled / disabled |
+
+The `screen` toggle only exists on the worn-tank hardware: `tank_screen_set`
+masks with `TANK_WORN`, so on the SuperMini companion build it is a no-op and
+`screen_turned` reads `false`; the App should not offer a working flipped
+toggle there. Light and auto changes go through the tank's own light setters,
+the same owner the panel uses.
 
 ## Error codes
 
@@ -63,11 +77,16 @@ half-applies and never crashes.
 
 | Token        | Code | Meaning                                              |
 |--------------|------|------------------------------------------------------|
-| `bad_cmd`    | 1    | unknown command, or a required argument missing      |
-| `bad_arg`    | 2    | bad slot, catalogue id, setting key or value          |
+| `bad_cmd`    | 1    | unknown command, or a required argument missing (e.g. `ui set` with no key) |
+| `bad_arg`    | 2    | bad slot, catalogue id, setting key or value; a non-numeric or out-of-range numeric argument |
 | `short`      | 3    | not enough sand dollars                              |
 | `not_owned`  | 4    | nothing sellable in that slot / already owned        |
 | `busy`       | 5    | no setup flow up for that wizard action              |
+| `big`        | 6    | the snapshot did not fit the 2 KB envelope; no body was emitted |
+
+Numeric arguments are parsed strictly: `buy xyz` is `bad_arg`, not a buy of
+item 0. A missing required argument (the command is present but its operand is
+absent) is `bad_cmd`; a present operand that is malformed is `bad_arg`.
 
 ## Page: `setup`
 
@@ -80,6 +99,11 @@ half-applies and never crashes.
 | `fish`    | int     | wizard flow's fish slot, `-1`                      |
 | `newborn` | int     | newborn fish slot, `-1`                             |
 | `name`    | string  | the flow fish's current name (UTF-8)                |
+
+Fish names are bounded by `FISH_NAME_MAX` (7 characters) on the board. The NUS
+command line is 256 bytes (`firmware/main/ble_bridge.c`): a very long name sent
+over the line can be cut before it reaches the wizard, so the App should enforce
+the 7-character name limit itself rather than rely on the line to hold it.
 
 ## Page: `shop`
 

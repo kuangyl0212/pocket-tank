@@ -4105,6 +4105,14 @@ void tank_toggle_light(tank_t *t) {
     else t->light_on = !t->light_on;
 }
 
+/* the keeper sets the manual light explicitly (on or off) from a settings
+ * command: it takes over from the idle rule and holds the chosen state. */
+void tank_light_manual_set(tank_t *t, bool on) {
+    t->light_override = true;
+    t->light_on = on;
+    t->light_manual_off = !on;
+}
+
 void tank_light_auto(tank_t *t) { t->light_override = false; }
 bool tank_light_off(const tank_t *t) {       /* (0.4.2) tank.h: night, or a boot's dark before its first tick */
     return t->night || (!t->light_override && !t->hold_light && !t->light_auto && t->light_manual_off);
