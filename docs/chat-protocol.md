@@ -17,8 +17,11 @@ One line per request, ASCII verb first:
 | `llm show` | — | report the stored url / model / key presence |
 | `chat <text>` | the user message | run one chat turn |
 
-`https://` endpoints are refused at chat time: this board's TLS budget is not
-sized for a remote LLM. Only `http://` LAN endpoints are accepted.
+Only a lowercase `http://` LAN endpoint is accepted. An `https://` endpoint
+(upper or lower case) is refused at chat time as `tls-budget`: this board's TLS
+budget is not sized for a remote LLM. Any other scheme (`ftp://`, …) or a bare
+host without a scheme is refused `bad-args`; the scheme check is not a
+prefix-only match for lowercase `https://`.
 
 ## Replies (NUS OUT line)
 
@@ -42,7 +45,7 @@ are never two terminals and never zero.
 |--------|------|
 | `low-memory` | the internal free heap is under the 20 KB gate before the request is built |
 | `no-wifi` | no radio, or no connected IP and no saved network to join |
-| `tls-budget` | the stored URL is `https://` |
+| `tls-budget` | the stored URL is `https://` (any letter case) |
 | `timeout` | the transport hung / timed out with no HTTP status |
 | `bad-args` | empty `chat` text, unknown `llm` subverb, or no endpoint URL stored |
 | `busy` | a second `chat` arrives while one turn is still in flight |
@@ -86,9 +89,20 @@ verb family on its own side before running it.
 ## Build split
 
 The chat code compiles only in the radio build (`CONFIG_POCKET_TANK_WIFI`). The
-shipping no-radio / hosted build links a stub: every recognized `llm` / `chat`
-verb answers `CHAT|err|no-wifi`, and a malformed verb answers
-`CHAT|err|bad-args` — never silence, never a link into the radio or HTTP code.
+shipping no-radio / hosted build links a stub: a recognized `llm url|key|model|show`
+or a non-empty `chat` answers `CHAT|err|no-wifi`, and an unknown `llm` subverb or
+empty `chat` text answers `CHAT|err|bad-args` — same classification as the core,
+never silence, never a link into the radio or HTTP code.
+
+## Known interaction: shared radio console
+
+The chat turn and the `WIFI|` wifi console both drive the same radio port; the
+wifi console's `connect_start` overwrites the port operation unconditionally. A
+concurrent scan or join from the wifi console can preempt an in-flight chat
+turn, or strand one so it reports `no-wifi` on its next poll. The tank task
+never blocks, so this is a race that can drop or strand a turn — not a wedge —
+but a chat turn must not assume exclusive ownership of the radio between
+`chat` and its terminal reply.
 
 ## Untested on hardware
 
@@ -97,3 +111,11 @@ gate are exercised against a faked seam on the host; they have not been run on
 silicon. The 20 KB internal-free gate is the on-paper expectation from the Wi-Fi
 RAM budget; the real free-heap number must be measured on a flashed board before
 the gate can be trusted to pass.
+
+Still silicon-unknown, kept on the flag list:
+
+- Worker stack headroom: the LLM worker runs an 8 KB stack and pulls a 4 KB
+  `resp` buffer on that stack (plus a 1 KB extracted `content` buffer); the
+  remaining headroom has not been measured on silicon.
+- The 1024 B extracted-content cap (and the 4096 B transport response cap) are
+  on-paper limits; real long answers may truncate and have not been tested.

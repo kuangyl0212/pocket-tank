@@ -92,6 +92,25 @@ static bool cmd_llm(const char *args, net_llm_out_fn out, void *ctx) {
     return true;
 }
 
+/* Shared endpoint gate, run on both the connected path and the deferred-join
+ * DONE transition. Empty store -> bad-args; https (any case) -> tls-budget;
+ * anything that is not a lowercase http:// LAN endpoint -> bad-args. Returns
+ * true when the request may proceed. */
+static bool url_gate(net_llm_out_fn out, void *ctx) {
+    char url[URL_CAP] = "";
+    s_seam->store_get("url", url, sizeof url);
+    if (!url[0]) { err(out, ctx, "bad-args"); return false; }
+    if (!strncmp(url, "http://", 7)) return true;
+    char lower[URL_CAP];
+    size_t n = strlen(url);
+    if (n >= sizeof lower) n = sizeof lower - 1;
+    for (size_t i = 0; i < n; i++) lower[i] = (char)tolower((unsigned char)url[i]);
+    lower[n] = 0;
+    if (!strncmp(lower, "https://", 8)) { err(out, ctx, "tls-budget"); return false; }
+    err(out, ctx, "bad-args");
+    return false;
+}
+
 /* ---- the chat turn ---- */
 static void begin_request(void) {
     char model[MODEL_CAP] = "", url[URL_CAP] = "";
@@ -126,11 +145,7 @@ static bool cmd_chat(const char *args, net_llm_out_fn out, void *ctx) {
         return true;
     }
 
-    char url[URL_CAP] = "";
-    s_seam->store_get("url", url, sizeof url);
-    if (!url[0]) { err(out, ctx, "bad-args"); return true; }
-    if (!strncmp(url, "https://", 8)) { err(out, ctx, "tls-budget"); return true; }
-
+    if (!url_gate(out, ctx)) return true;
     snprintf(s_text, sizeof s_text, "%s", text);
     begin_request();
     s_state = ST_REQUEST;
@@ -226,7 +241,11 @@ void net_llm_poll(net_llm_out_fn out, void *ctx) {
     if (!s_seam) return;
     if (s_state == ST_CONNECTING) {
         const int st = s_seam->connect_state();
-        if (st == NET_DONE) { begin_request(); s_state = ST_REQUEST; }
+        if (st == NET_DONE) {
+            if (!url_gate(out, ctx)) { s_state = ST_IDLE; return; }
+            begin_request();
+            s_state = ST_REQUEST;
+        }
         else if (st == NET_FAILED || st == NET_IDLE) { err(out, ctx, "no-wifi"); s_state = ST_IDLE; }
         return;
     }

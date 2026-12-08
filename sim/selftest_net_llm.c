@@ -145,6 +145,47 @@ int main(void) {
     net_llm_handle("chat 你好", sink, NULL);
     CHECK(has("CHAT|err|tls-budget"), "D: https -> tls-budget");
 
+    /* D2. scheme variants on the connected path: only lowercase http:// is accepted */
+    reset(); f_store[0][0] = 0;
+    net_llm_handle("llm url HTTPS://api.example.com/v1/chat/completions", sink, NULL);
+    net_llm_handle("chat 你好", sink, NULL);
+    drain();
+    CHECK(has("CHAT|err|tls-budget"), "D2: uppercase HTTPS -> tls-budget");
+
+    reset(); f_store[0][0] = 0;
+    net_llm_handle("llm url ftp://api.example.com/v1/chat/completions", sink, NULL);
+    net_llm_handle("chat 你好", sink, NULL);
+    drain();
+    CHECK(has("CHAT|err|bad-args"), "D2: ftp:// -> bad-args");
+
+    reset(); f_store[0][0] = 0;
+    net_llm_handle("llm url api.example.com/v1/chat/completions", sink, NULL);
+    net_llm_handle("chat 你好", sink, NULL);
+    drain();
+    CHECK(has("CHAT|err|bad-args"), "D2: bare host -> bad-args");
+
+    /* M. deferred join, empty stored URL: the URL gate must re-run after join DONE */
+    reset(); f_ip = false; f_join_saved = true; f_connect = NET_BUSY; f_http_calls = 0;
+    f_store[0][0] = 0;
+    net_llm_handle("chat 你好", sink, NULL);
+    CHECK(!terminal(), "M: deferred join started, no terminal yet");
+    f_connect = NET_DONE;
+    drain();
+    CHECK(has("CHAT|err|bad-args"), "M: deferred join -> empty url -> bad-args");
+    CHECK(f_http_calls == 0, "M: no HTTP call after the deferred-path gate failure");
+    f_ip = true; f_join_saved = true;
+
+    /* N. deferred join, https URL: the tls gate must re-run after join DONE */
+    reset(); f_ip = false; f_join_saved = true; f_connect = NET_BUSY; f_http_calls = 0;
+    snprintf(f_store[0], sizeof f_store[0], "https://api.example.com/v1/chat/completions");
+    net_llm_handle("chat 你好", sink, NULL);
+    CHECK(!terminal(), "N: deferred join started, no terminal yet");
+    f_connect = NET_DONE;
+    drain();
+    CHECK(has("CHAT|err|tls-budget"), "N: deferred join -> https -> tls-budget");
+    CHECK(f_http_calls == 0, "N: no HTTP call after the deferred-path tls refusal");
+    f_ip = true; f_join_saved = true; f_connect = NET_DONE;
+
     /* E. busy: first turn still in flight, second refused */
     reset(); f_http_ready = false;
     net_llm_handle("llm url http://192.168.1.10:8080/v1/chat/completions", sink, NULL);
