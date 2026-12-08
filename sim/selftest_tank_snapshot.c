@@ -64,9 +64,17 @@ int main(void) {
         CHECK(memcmp(&src, &dst, sizeof src) == 0, "round-trip is byte-exact");
 
         int chunks = (int)((n + TANK_CHUNK_PAYLOAD_MAX - 1) / TANK_CHUNK_PAYLOAD_MAX);
-        printf("fixture: raw=%zu encoded=%zu chunks=%d (payload <= %d B)\n",
-               sizeof src, n, chunks, TANK_CHUNK_PAYLOAD_MAX);
+        printf("fixture: raw=%zu encoded=%zu chunks=%d frame_cap=%zu (payload <= %d B)\n",
+               sizeof src, n, chunks, (size_t)TANK_SNAPSHOT_FRAME_CAP, TANK_CHUNK_PAYLOAD_MAX);
     }
+
+    /* ---- regression: the firmware's static frame buffer is sized from the
+     * same shared zlib bound the encoder guards against. Encode into a buffer
+     * of exactly that size (not the 16 KB scratch) and require success; the
+     * old tighter zlib formula would have returned 0 here. ---- */
+    uint8_t exact[TANK_SNAPSHOT_FRAME_CAP];
+    size_t n_exact = tank_snapshot_encode(&src, exact, sizeof exact);
+    CHECK(n_exact != 0, "encode succeeds into the firmware-sized frame buffer");
 
     /* ---- corrupted payload byte: rejected (zlib check + fnv1a both guard it) ---- */
     if (n) {

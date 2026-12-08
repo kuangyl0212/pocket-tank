@@ -1,14 +1,17 @@
 /* ble_tank.h — the companion app's TANK characteristic (Task 3).
  *
  * What crosses BLE is the tank STATE, never pixels. The live tank_t stays on
- * the tank loop: main.c copies a snapshot into the one-slot handoff here
- * (latest-wins, no unbounded queue), and ble_tank_poll drains that slot,
+ * the tank loop: the offer/poll split below is what enforces that BLE never
+ * touches the live tank_t. main.c calls ble_tank_offer under the tank loop to
+ * copy a snapshot into the one-slot handoff (latest-wins, no unbounded
+ * queue); ble_tank_poll drains that slot under the lock into a private copy,
  * encodes the PTK1 frame (common/tank_snapshot.h) and chunks it for the wire.
  * The poll never reads the live tank_t.
  *
  * Service 6e40000c-0000-1000-8000-00805f9b34fb, notify char 6e40000d-...,
  * frames at 15 Hz. Chunk layout: 0x54 0x4B | id u16 LE | seq u16 LE |
- * total u16 LE | payload (last <= 240 B). Ruling R2: id is fixed to 0.
+ * total u16 LE | payload (last <= 240 B; sized to the negotiated MTU).
+ * Ruling R2: id is fixed to 0.
  */
 #ifndef BLE_TANK_H
 #define BLE_TANK_H

@@ -34,21 +34,22 @@ static uint32_t get_le32(const uint8_t *p) {
 size_t tank_snapshot_encode(const tank_t *t, uint8_t *out, size_t cap) {
     if (!t || !out) return 0;
 
-    const mz_ulong raw = (mz_ulong)sizeof(tank_t);
+    const size_t raw = sizeof(tank_t);
     if (raw > 0xFFFFu) return 0;                              /* raw_size travels as u16 LE */
 
-    mz_ulong bound = mz_compressBound(raw);
-    if (cap < TANK_SNAPSHOT_HEAD + (size_t)bound) return 0;   /* overflow: no partial frame */
+    /* Same shared bound the firmware's frame buffer is sized from (header). */
+    size_t bound = TANK_SNAPSHOT_ZLIB_BOUND(raw);
+    if (cap < TANK_SNAPSHOT_HEAD + bound) return 0;            /* overflow: no partial frame */
 
-    uint32_t hash = fnv1a((const uint8_t *)t, (size_t)raw);
+    uint32_t hash = fnv1a((const uint8_t *)t, raw);
     out[0] = 'P'; out[1] = 'T'; out[2] = 'K'; out[3] = '1';
     put_le16(out + 4, TANK_SNAPSHOT_VERSION);
     put_le16(out + 6, (uint16_t)raw);
     put_le32(out + 8, hash);
 
-    mz_ulong dest_len = bound;
+    mz_ulong dest_len = (mz_ulong)bound;
     int rc = mz_compress2(out + TANK_SNAPSHOT_HEAD, &dest_len,
-                           (const uint8_t *)t, raw, 6);
+                           (const uint8_t *)t, (mz_ulong)raw, 6);
     if (rc != MZ_OK) return 0;
     return TANK_SNAPSHOT_HEAD + (size_t)dest_len;
 }

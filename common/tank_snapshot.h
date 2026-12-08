@@ -41,6 +41,21 @@
 #define TANK_CHUNK_PAYLOAD_MAX   240
 #define TANK_CHUNK_ID_BOARD      0u    /* R2: the single board tank's chunk id */
 
+/* Conservative upper bound for the one-shot zlib stream the encoder produces,
+ * mirrored from the vendored miniz 3.1.2 mz_compressBound / mz_deflateBound
+ * (common/miniz/miniz.c:324). Kept as one shared expression here so the
+ * encoder's capacity guard and the firmware's static frame buffer size from
+ * the same formula and cannot drift apart. */
+#define TANK_SNAPSHOT_ZLIB_BOUND(raw)                                   \
+    ( ((raw) * 110u / 100u + 128u)                                      \
+      > ((raw) + (((raw) / (31u * 1024u)) + 1u) * 5u + 128u)           \
+      ? ((raw) * 110u / 100u + 128u)                                   \
+      : ((raw) + (((raw) / (31u * 1024u)) + 1u) * 5u + 128u) )
+
+/* Worst-case encoded frame: PTK1 header + zlib bound for one sizeof(tank_t). */
+#define TANK_SNAPSHOT_FRAME_CAP \
+    (TANK_SNAPSHOT_HEAD + TANK_SNAPSHOT_ZLIB_BOUND(sizeof(tank_t)))
+
 /* Encode `t` into `out`. Returns the frame's byte count, or 0 on overflow
  * (cap too small) or compression failure. The raw tank_t is hashed before it
  * is compressed; the hash travels in the header, the payload is the zlib
