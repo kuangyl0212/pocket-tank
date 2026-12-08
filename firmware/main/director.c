@@ -1245,6 +1245,10 @@ static void run(tank_t *t, char *line) {
             while (progression_newborn() >= 0 && n < N_FISH_MAX) { progression_newborn_done(t); n++; }
             progression_save(t); ESP_LOGI(TAG, "setup: %d welcome(s) owed given; none owed now", n);
         }
+        else if (argc > 1 && !strcmp(argv[1], "skip")) {   /* setup skip: clear the first-run flow itself (a flash+boot bench has no fingers) */
+            setup_cancel(t); progression_setup_done(t);
+            ESP_LOGI(TAG, "setup: first-run flow cleared - no welcome owed (survives a reboot)");
+        }
         else { setup_begin(t); ESP_LOGI(TAG, "setup: welcome page up (tap through on the glass)"); }
     } else if (!strcmp(c, "battery")) {              /* battery <pct> [charging|full|plugged]|real|page [off]: a staged gauge, the page */
         if (argc > 1 && !strcmp(argv[1], "page")) {
