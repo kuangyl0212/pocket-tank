@@ -1881,6 +1881,8 @@ void director_poll(tank_t *t) {
     (void)t;
 #endif
     wifi_console_poll(director_wifi_out, NULL);   /* Task 13a: drain the in-flight scan/join into WIFI| lines */
+    int64_t su, sat;                              /* one post-join NTP result, if the seam got one: apply through the boot rebase */
+    if (wifi_console_take_clock_sync(&su, &sat)) device_clock_sync_join(su, sat);
 }
 
 /* The BLE companion bridge's entry (Task A3): one console line, the exact

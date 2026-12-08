@@ -36,8 +36,8 @@ are link-time binary sizes only.
 
 | Build | Config | App binary | App partition free |
 |---|---|---|---|
-| OFF (shipping default) | `CONFIG_POCKET_TANK_NO_RADIO=y`, stub port, BLE on | `0x1c9a90` | `0xe6570` (33%) |
-| ON (opt-in station) | `CONFIG_POCKET_TANK_WIFI=y`, esp station port, link stub, BLE on | `0x23c410` | `0x73bf0` (17%) |
+| OFF (shipping default) | `CONFIG_POCKET_TANK_NO_RADIO=y`, stub port, BLE on | `0x1c9c00` | `0xe6400` (33%) |
+| ON (opt-in station) | `CONFIG_POCKET_TANK_WIFI=y`, esp station port, link stub, BLE on | `0x23c840` | `0x737c0` (17%) |
 
 The ON image carries the Wi-Fi station stack, LwIP and the concurrent BLE
 coexistence layer; the ~490 KB increase over OFF is accounted for there.
@@ -61,6 +61,33 @@ overlay): `SPIRAM=y` (octal, 80 MHz), `SPIRAM_USE_MALLOC=y`,
 `SPIRAM_MALLOC_ALWAYSINTERNAL=8192`, `SPIRAM_MALLOC_RESERVE_INTERNAL=65536`,
 `SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y` (the Wi-Fi/LwIP allocations that can live
 externally are pushed to PSRAM).
+
+## Clock after a join (fix round 1)
+
+The companion build does not run the boot `net_clock_boot` worker (the station
+comes up on demand, never at boot). To keep save stamps, fish age and history on
+real time, the console makes **exactly one** time-sync attempt after the join
+reports `WIFI|connected|<ip>`:
+
+- the seam `net_port_clock_sync(unix, at_us)` reuses the port's existing NTP
+  client (`ntp_ask`, the same helper `net_time_sync` uses) over the live link — no
+  second NTP client, no second join, no radio teardown. The three-server fallback
+  is the single-sync list the boot sync walks; the console does not loop a failed
+  join.
+- a successful result is handed from the console to main.c's
+  `device_clock_sync_join`, which stores it in the boot first-sync slots and runs
+  the existing `net_clock_rebase` — `settimeofday` + `progression_clock_rebase` +
+  RTC/store/NVS the same way a boot first sync lands.
+- **One attempt per join, no retry.** If no server answers, or the station is not
+  connected, no result is handed over and the clock stays boot-relative until the
+  next successful join; that session's stamps, age and history run on boot-relative
+  time. The stub build's seam returns false: no sync is attempted there.
+- The sync runs on the director poll task; within the one attempt each NTP ask
+  blocks up to 2 s per server.
+
+Not verified on hardware: a real NTP round-trip over the companion's link, whether
+the rebase jump applies cleanly to an already loaded tank, and the RTC store on a
+chip-less board.
 
 ## Heap headroom — NOT measurable without flashing
 

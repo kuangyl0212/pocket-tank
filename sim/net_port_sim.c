@@ -143,6 +143,15 @@ static int   s_percent;
 static bool  s_radio;
 static bool  s_has_radio = true;                 /* build-level capability: the test can model the no-radio stub build */
 void net_port_sim_set_radio(bool on) { s_has_radio = on; }
+static int  s_internal_override = -1;            /* >=0: the next internal_free reports this instead of the 64 KB host baseline */
+void net_port_sim_set_internal_free(int bytes) { s_internal_override = bytes; }
+static int  s_clock_sync_calls;                  /* count the post-join sync attempts (one per join in the console) */
+static bool s_clock_sync_ok = true;             /* a selftest can model a sync that gets no answer */
+void net_port_sim_set_clock_sync(bool ok) { s_clock_sync_ok = ok; }
+int  net_port_sim_clock_sync_calls(void) { return s_clock_sync_calls; }
+static bool s_empty_scan;                       /* net_sim_empty_scan: a street with no AP */
+void net_sim_empty_scan(void) { s_empty_scan = true; }
+void net_sim_default_scan(void) { s_empty_scan = false; }
 
 static wifi_names_t s_saw;                             /* the saved networks the last scan heard, BY NAME, fixed when the scan ends (the boards' s_saw) */
 static int s_cold;                                    /* net_sim_cold(n): the next n connects find nobody (a cold radio's first sweep misses a router) */
@@ -223,6 +232,7 @@ static void begin(int op) { s_op = op; s_state = NET_BUSY; s_err = NET_ERR_NONE;
 void net_port_scan_start(void) { begin(OP_SCAN); }
 int  net_port_scan_state(void) { return s_op == OP_SCAN ? s_state : NET_IDLE; }
 int  net_port_scan_results(net_ap_t *out, int max) {
+    if (s_empty_scan) return 0;
     if (s_n_see >= 0) {
         int n = s_n_see < max ? s_n_see : max;
         for (int i = 0; i < n; i++) { memset(&out[i], 0, sizeof out[i]); snprintf(out[i].ssid, sizeof out[i].ssid, "%s", s_see[i]); out[i].rssi = -48 - 6 * i; out[i].secured = true; }
@@ -256,6 +266,13 @@ bool net_port_ip(char *out, size_t cap) {
     if (out) out[0] = 0;
     return false;
 }
-int  net_port_internal_free(void) { return 64 * 1024; }   /* host baseline: comfortably above the 20 KB gate */
+int  net_port_internal_free(void) { return s_internal_override >= 0 ? s_internal_override : 64 * 1024; }   /* host baseline: comfortably above the 20 KB gate */
 int  net_port_psram_free(void) { return 1024 * 1024; }
+bool net_port_clock_sync(int64_t *unix_out, int64_t *at_us) {
+    s_clock_sync_calls++;
+    if (!s_clock_sync_ok) { if (unix_out) *unix_out = 0; if (at_us) *at_us = 0; return false; }
+    if (unix_out) *unix_out = 1700000000LL;                 /* a fixed 2023-11-14 stamp: the host gate only checks it was handed over */
+    if (at_us) *at_us = 0;
+    return true;
+}
 static bool joined_now(const char *ssid) { return s_op == OP_CONNECT && s_state == NET_DONE && !strcmp(s_ssid, ssid); }

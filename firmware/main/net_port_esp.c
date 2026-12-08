@@ -999,6 +999,26 @@ bool net_port_ip(char *out, size_t cap) {
 }
 int  net_port_internal_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
 int  net_port_psram_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM); }
+/* Task 13a fix round 1: one post-join NTP look over the link the station is on.
+ * Reuses the existing ntp_ask client (the same one net_time_sync uses); no second
+ * join, no teardown, one attempt per join. The three-server fallback is the same
+ * single-sync list net_time_sync walks; the console does not loop a failed join. */
+bool net_port_clock_sync(int64_t *unix_out, int64_t *at_us) {
+    if (unix_out) *unix_out = 0;
+    if (at_us) *at_us = 0;
+    if (!s_connected) return false;
+    static const char *HOSTS[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
+    int64_t u = 0;
+    for (size_t i = 0; i < sizeof HOSTS / sizeof *HOSTS; i++) {
+        if (ntp_ask(HOSTS[i], &u)) {
+            if (unix_out) *unix_out = u;
+            if (at_us) *at_us = esp_timer_get_time();
+            ESP_LOGI(TAG, "clock: post-join NTP got %lld from %s", (long long)u, HOSTS[i]);
+            return true;
+        }
+    }
+    return false;
+}
 void net_port_off(void) {
     s_abort = true;
 #if NET_HOSTED

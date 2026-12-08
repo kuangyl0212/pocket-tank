@@ -26,6 +26,11 @@
 #include "wifi_console.h"
 
 void net_port_sim_set_radio(bool on);
+void net_port_sim_set_clock_sync(bool ok);
+int  net_port_sim_clock_sync_calls(void);
+void net_port_sim_set_internal_free(int bytes);
+void net_sim_empty_scan(void);
+void net_sim_default_scan(void);
 void net_sim_advance(float dt);
 const char *update_target_board(void) { return "amoled18"; }
 
@@ -126,6 +131,90 @@ int main(void) {
 
     sink_reset();
     CHECK(console("wifi off") && has_line("WIFI|off"), "off: WIFI|off");
+
+    /* ---------- E. fail-reason mapping ---------- */
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_PASSWORD), "auth"), "reason: PASSWORD -> auth");
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_NO_SIGNAL), "notfound"), "reason: NO_SIGNAL -> notfound");
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_NO_NET), "notfound"), "reason: NO_NET -> notfound");
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_SPACE), "low-memory"), "reason: SPACE -> low-memory");
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_ABORTED), "timeout"), "reason: ABORTED -> timeout");
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_RADIO), "no-radio"), "reason: RADIO -> no-radio");
+    CHECK(!strcmp(wifi_console_reason(NET_ERR_DOWNLOAD), "timeout"), "reason: other err -> timeout");
+
+    /* ---------- F. exactly one post-join clock sync ---------- */
+    net_port_sim_set_internal_free(-1);
+    net_port_sim_set_clock_sync(true);
+    net_port_creds_set("My Net", "hunter2");
+    const int calls_before = net_port_sim_clock_sync_calls();
+    sink_reset();
+    CHECK(console("wifi join"), "join: consumed (clock case)");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("WIFI|connected|"), "join: connected (clock case)");
+    CHECK(net_port_sim_clock_sync_calls() == calls_before + 1, "clock: exactly one sync attempt after a join");
+    int64_t cu = 0, ca = 0;
+    CHECK(wifi_console_take_clock_sync(&cu, &ca) && cu > 0, "clock: a pending sync result is handed to the main clock");
+    int64_t cu2 = 0, ca2 = 0;
+    CHECK(!wifi_console_take_clock_sync(&cu2, &ca2), "clock: the pending result is handed over once");
+
+    net_port_sim_set_clock_sync(false);                    /* a sync that gets no answer */
+    sink_reset();
+    CHECK(console("wifi join"), "join: consumed (clock fail case)");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    int64_t cf = 0, caf = 0;
+    CHECK(!wifi_console_take_clock_sync(&cf, &caf), "clock: a failed sync hands no result; no retry");
+
+    /* ---------- G. RAM psram line and the 20 KB gate ---------- */
+    net_port_sim_set_internal_free(64 * 1024);
+    sink_reset();
+    CHECK(console("wifi join"), "join: consumed (RAM pass case)");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("RAM|internal|"), "RAM: internal line emitted");
+    CHECK(has_line("RAM|psram|"), "RAM: psram line emitted");
+    CHECK(wifi_console_ram_ok(), "RAM: 64 KB internal passes the 20 KB gate");
+
+    net_port_sim_set_internal_free(4 * 1024);
+    sink_reset();
+    CHECK(console("wifi join"), "join: consumed (RAM fail case)");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(!wifi_console_ram_ok(), "RAM: 4 KB internal fails the 20 KB gate");
+    net_port_sim_set_internal_free(-1);                    /* restore the host baseline */
+
+    /* ---------- H. an empty scan still ends with the terminator ---------- */
+    net_sim_empty_scan();
+    sink_reset();
+    CHECK(console("wifi scan"), "scan: consumed (empty street)");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    int scan_rows = 0;
+    for (int i = 0; i < s_n; i++)
+        if (!strncmp(s_lines[i], "WIFI|scan|", 10) && strcmp(s_lines[i], "WIFI|scan|done|0")) scan_rows++;
+    CHECK(scan_rows == 0, "scan: an empty street reports no AP rows");
+    CHECK(has_line("WIFI|scan|done|0"), "scan: an empty scan still sends done|0");
+    net_sim_default_scan();
+
+    /* ---------- I. disconnected status IP sentinel ---------- */
+    sink_reset();
+    CHECK(console("wifi off"), "off: consumed (status case)");
+    sink_reset();
+    CHECK(console("wifi status"), "status: consumed (disconnected)");
+    CHECK(has_line("WIFI|status|ip|none"), "status: disconnected reports ip|none");
+
+    /* ---------- J. a second verb while a job is in flight is refused, not overwritten ---------- */
+    sink_reset();
+    CHECK(console("wifi scan"), "scan: started (busy case)");
+    sink_reset();
+    CHECK(console("wifi join"), "join: refused while scanning");
+    CHECK(has_line("WIFI|fail|timeout"), "busy: join while scanning -> fail|timeout");
+    sink_reset();
+    CHECK(console("wifi scan"), "scan: refused a second time");
+    CHECK(has_line("WIFI|fail|timeout"), "busy: second scan -> fail|timeout");
+    net_sim_advance(1.5f);
+    wifi_console_poll(sink, NULL);
+    CHECK(has_line("WIFI|scan|done|0"), "busy: the original scan still completes (job not overwritten)");
 
     if (fails) { printf("wifi-console FAIL (%d)\n", fails); return 1; }
     printf("wifi-console: all checks passed\n");

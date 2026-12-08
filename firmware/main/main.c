@@ -715,6 +715,11 @@ static void net_clock_rebase(void) {        /* after progression_boot / _wake: a
                                                 before the heartbeat would live that jump */
     ESP_LOGI(TAG, "clock: on real time from now on - nights can be a power-off");
 }
+void device_clock_sync_join(int64_t unix, int64_t at_us) {   /* Task 13a fix round 1: a post-join NTP result, applied the boot's first-sync way */
+    if (!unix) return;
+    s_rebase_unix = unix; s_rebase_us = at_us;
+    net_clock_rebase();
+}
 void device_clock_log(void) {               /* director `clock` */
     char why[80] = "none"; size_t n = sizeof why;
     nvs_handle_t h;

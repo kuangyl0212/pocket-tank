@@ -44,6 +44,7 @@ bool net_port_has_radio(void) { return false; }
 bool net_port_ip(char *out, size_t cap) { (void)cap; if (out) out[0] = 0; return false; }
 int  net_port_internal_free(void) { return -1; }
 int  net_port_psram_free(void) { return -1; }
+bool net_port_clock_sync(int64_t *unix_out, int64_t *at_us) { if (unix_out) *unix_out = 0; if (at_us) *at_us = 0; return false; }
 bool net_time_sync(int64_t *unix_out, int64_t *at_us, bool quick) { (void)unix_out; (void)at_us; (void)quick; return false; }
 /* the director's bench knobs (director.c declares them itself) */
 const char *net_port_manifest_url(void) { return "(no radio)"; }

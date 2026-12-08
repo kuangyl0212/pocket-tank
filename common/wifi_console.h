@@ -31,6 +31,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* One reply line. `ctx` is whatever the caller passed through. */
 typedef void (*wifi_console_out_fn)(const char *line, void *ctx);
@@ -49,5 +50,14 @@ void wifi_console_poll(wifi_console_out_fn out, void *ctx);
  * free RAM stayed at or above the 20 KB floor; false means the later board-side
  * LLM must stay unavailable. Only meaningful after a join. */
 bool wifi_console_ram_ok(void);
+
+/* Take the pending post-join clock-sync result (seconds, esp_timer reading).
+ * Returns true once per join, filling the outputs, and clears the pending flag;
+ * false when no sync result is pending (the seam said no answer, or it was
+ * already handed over). The firmware side applies it through the boot rebase. */
+bool wifi_console_take_clock_sync(int64_t *unix_out, int64_t *at_us);
+
+/* Map a NET_ERR_* code to the R20 fail-reason token (exposed for the host gate). */
+const char *wifi_console_reason(int err);
 
 #endif

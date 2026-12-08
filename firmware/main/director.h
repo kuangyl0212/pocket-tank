@@ -4,6 +4,7 @@
  * `help` for the list. The tank owns nothing new: the console only sets
  * state the tank already has and the advisor still decides what fish do. */
 #pragma once
+#include <stdint.h>
 #include "tank.h"
 void director_init(void);
 void director_early(void);       /* the top of app_main: the console + Improv answered through the boot (the installer page's 1.5 s) */
@@ -24,6 +25,7 @@ void device_fake_battery(int pct, int state);   /* main.c: the gauge reads pct% 
 void device_battery_log(void);          /* main.c: the battery page's numbers and the learned rates, to the log */
 int  device_sleep_cfg(int mask);       /* main.c: what the round board's deep sleep turns off (1 touch chip, 2 panel deep standby, 4 IMU clock, 8 QSPI lines held low); mask < 0 reads it; kept in NVS */
 void device_clock_log(void);           /* main.c: the clock - RTC chip or the internet's time (the clockless night), and what tonight will be */
+void device_clock_sync_join(int64_t unix, int64_t at_us);  /* main.c: apply a post-join NTP result through the boot clock rebase */
 void device_poweroff(void);            /* main.c: save + PMIC cut now */
 void device_update_check(void);        /* main.c: as CHECK FOR UPDATES - save, restart into update mode (docs/OTA.md) */
 const uint16_t *device_last_frame(void);   /* main.c: the frame rendered last, for `shot` */

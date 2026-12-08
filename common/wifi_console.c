@@ -14,6 +14,8 @@
 enum { JOB_NONE, JOB_SCAN, JOB_JOIN };
 static int  s_job;
 static bool s_ram_ok;
+static int64_t s_sync_unix, s_sync_at;
+static bool    s_sync_pending;
 
 static void say(wifi_console_out_fn out, void *ctx, const char *line) {
     if (out && line) out(line, ctx);
@@ -22,7 +24,7 @@ static void say(wifi_console_out_fn out, void *ctx, const char *line) {
 /* NET_ERR_* (update.h) -> the R20 reason token. The allowed set is
  * auth|notfound|timeout|no-radio|bad-args|tls-budget|low-memory; anything the
  * station cannot say more precisely falls back to timeout. */
-static const char *reason(int err) {
+const char *wifi_console_reason(int err) {
     switch (err) {
     case NET_ERR_PASSWORD: return "auth";
     case NET_ERR_NO_SIGNAL:
@@ -63,7 +65,13 @@ static bool parse_set(const char *args, char *ssid, size_t ssid_cap, char *pass,
     return true;
 }
 
+/* A scan/join job is in flight: a second verb must not overwrite s_job or queue a
+ * second op on the one radio. Refuse with the transient `timeout` class instead
+ * of leaning on the worker to reject a busy op. */
+static bool busy(void) { return s_job == JOB_SCAN || s_job == JOB_JOIN; }
+
 static void cmd_scan(wifi_console_out_fn out, void *ctx) {
+    if (busy()) { say(out, ctx, "WIFI|fail|timeout"); return; }
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
     s_job = JOB_SCAN;
     net_port_scan_start();
@@ -86,6 +94,7 @@ static void cmd_set(const char *args, wifi_console_out_fn out, void *ctx) {
 }
 
 static void cmd_join(wifi_console_out_fn out, void *ctx) {
+    if (busy()) { say(out, ctx, "WIFI|fail|timeout"); return; }
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
     char ssid[NET_SSID_MAX + 1], pass[NET_PASS_MAX + 1];
     if (!net_port_creds_get(ssid, pass)) { say(out, ctx, "WIFI|fail|notfound"); return; }
@@ -96,8 +105,8 @@ static void cmd_join(wifi_console_out_fn out, void *ctx) {
 
 static void cmd_status(wifi_console_out_fn out, void *ctx) {
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
-    char ip[24] = "none";
-    net_port_ip(ip, sizeof ip);
+    char ip[24] = "none", raw[24] = "";
+    if (net_port_ip(raw, sizeof raw)) snprintf(ip, sizeof ip, "%s", raw);
     char line[48];
     snprintf(line, sizeof line, "WIFI|status|ip|%s", ip);
     say(out, ctx, line);
@@ -113,6 +122,7 @@ static void cmd_off(wifi_console_out_fn out, void *ctx) {
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
     net_port_off();
     s_job = JOB_NONE;
+    s_sync_pending = false;
     say(out, ctx, "WIFI|off");
 }
 
@@ -150,8 +160,8 @@ static void drain_scan(wifi_console_out_fn out, void *ctx) {
 }
 
 static void drain_join(wifi_console_out_fn out, void *ctx) {
-    char ip[24] = "none";
-    net_port_ip(ip, sizeof ip);
+    char ip[24] = "none", raw[24] = "";
+    if (net_port_ip(raw, sizeof raw)) snprintf(ip, sizeof ip, "%s", raw);
     char line[40];
     snprintf(line, sizeof line, "WIFI|connected|%s", ip);
     say(out, ctx, line);
@@ -160,6 +170,12 @@ static void drain_join(wifi_console_out_fn out, void *ctx) {
     if (internal >= 0) { snprintf(line, sizeof line, "RAM|internal|%d", internal); say(out, ctx, line); }
     if (psram >= 0)    { snprintf(line, sizeof line, "RAM|psram|%d", psram);       say(out, ctx, line); }
     s_ram_ok = internal >= 0 && internal >= RAM_GATE_INTERNAL_MIN;
+    /* One time-sync attempt over the live link, right after the join. The seam
+     * reuses the port's existing NTP client; one attempt, no retry. A failed
+     * answer leaves no pending result - the next join can try again, this one
+     * does not loop. The firmware side applies the result through the boot rebase. */
+    int64_t u = 0, at = 0;
+    if (net_port_clock_sync(&u, &at)) { s_sync_unix = u; s_sync_at = at; s_sync_pending = true; }
 }
 
 void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
@@ -168,7 +184,7 @@ void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
         if (st == NET_BUSY) return;
         s_job = JOB_NONE;
         if (st == NET_FAILED) {
-            char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", reason(net_port_fail_reason()));
+            char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", wifi_console_reason(net_port_fail_reason()));
             say(out, ctx, line);
         } else drain_scan(out, ctx);
     } else if (s_job == JOB_JOIN) {
@@ -176,10 +192,18 @@ void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
         if (st == NET_BUSY) return;
         s_job = JOB_NONE;
         if (st != NET_DONE) {
-            char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", reason(net_port_fail_reason()));
+            char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", wifi_console_reason(net_port_fail_reason()));
             say(out, ctx, line);
         } else drain_join(out, ctx);
     }
 }
 
 bool wifi_console_ram_ok(void) { return s_ram_ok; }
+
+bool wifi_console_take_clock_sync(int64_t *unix_out, int64_t *at_us) {
+    if (!s_sync_pending) return false;
+    s_sync_pending = false;
+    if (unix_out) *unix_out = s_sync_unix;
+    if (at_us)    *at_us = s_sync_at;
+    return true;
+}
