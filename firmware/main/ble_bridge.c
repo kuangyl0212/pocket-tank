@@ -42,7 +42,7 @@ static const char *TAG = "pocket-tank";
 #define BLE_BRIDGE_CAP 320      /* one reply line (the show_state rows run ~250 chars) */
 
 static const ble_uuid128_t nus_svc_uuid =
-    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x00, 0x00, 0x40, 0x6e);
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e);
 static const ble_uuid128_t cmd_chr_uuid =
     BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x02, 0x00, 0x40, 0x6e);
 static const ble_uuid128_t out_chr_uuid =
@@ -220,7 +220,9 @@ void ble_bridge_start(void) {
     ble_svc_gap_device_name_set("PocketReef");
     int rc = ble_gatts_count_cfg(gatt_svcs);
     if (rc == 0) rc = ble_gatts_add_svcs(gatt_svcs);
-    if (rc == 0) ble_gatts_start();
+    int rc_start = -1;
+    if (rc == 0) rc_start = ble_gatts_start();
+    ESP_LOGI(TAG, "ble: gatts count+add rc %d, start rc %d", rc, rc_start);
     if (rc) { ESP_LOGW(TAG, "ble: gatts rc %d - companion off", rc); return; }
     s_orig_vprintf = esp_log_set_vprintf(tee_vprintf);             /* replies flow to the app from here on */
     s_stat_last = esp_timer_get_time();
