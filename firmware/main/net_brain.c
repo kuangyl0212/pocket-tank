@@ -116,7 +116,7 @@ static void worker(void *arg) {
                 int runner_up = field_int(body, "runner_up");
                 if (goal < 0 || goal >= GOAL_COUNT) {
                     bad_reply_throttled("goal out of range");
-                } else if (urg < 0.0f || urg > 9.0f) {
+                } else if (!isfinite(urg) || urg < 0.0f || urg > 9.0f) {
                     bad_reply_throttled("urgency out of range");
                 } else if (!isfinite(conf) || conf < 0.0f || conf > 1.0f) {
                     bad_reply_throttled("confidence out of range");
