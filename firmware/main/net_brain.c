@@ -1,0 +1,214 @@
+/* net_brain.c — the cloud fish brain on the device (CONFIG_POCKET_TANK_WIFI only).
+ *
+ * Shape line-for-line aligned with advisor_llm_esp.c: a pending[N_FISH_SLOTS]
+ * set, one in-flight request slot, a round-robin g_next, a hungry-first
+ * pick_next, roster_shift invalidation, and the return semantic out = f->goal
+ * until the response arrives for this fish. The one difference: the worker
+ * does not run the local model — it POSTs the encoded state line to the cloud
+ * /decide endpoint and parses the 4-field reply JSON.
+ *
+ * Privacy: the brain key goes into the X-Brain-Key header only, inside the
+ * worker; it is never written to a log, a reply line, or an error message.
+ * The state line is not a secret; the key is not the state.
+ */
+#include "net_brain.h"
+#include "update.h"
+#include "advisor_core.h"
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_http_client.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BRAIN_STACK   8192
+#define BRAIN_PRIO    4
+#define BRAIN_CORE    1
+#define BRAIN_TIMEOUT_MS 6000
+#define BRAIN_BODY_CAP   256
+#define READY_CACHE_US   1000000   /* 1 s: net_port_ip is not queried every frame */
+#define BAD_REPLY_GAP_US (60LL * 1000000)   /* throttled warning: one line per 60 s */
+
+static const char *TAG = "net_brain";
+
+static TaskHandle_t g_task;
+static SemaphoreHandle_t g_mx, g_req_sem;
+static char g_req_state[400]; static int g_req_fish = -1;
+static goal_t g_resp_goal; static int g_resp_fish = -1; static bool g_busy;
+static bool g_pending[N_FISH_SLOTS]; static int g_next;
+/* the roster a request was made against (tank_t.roster_shift): a fish sold
+ * shifts the slots, and a decision asked for the old ones is dropped */
+static uint8_t g_gen, g_req_gen, g_resp_gen;
+static uint32_t g_decisions;
+static int64_t g_ready_at_us; static bool g_ready_cache;
+static int64_t g_bad_last_us;
+
+/* ---- reply parsing: two small helpers over the JSON line, no cJSON.
+ * Robust to spaces and key order: strstr the quoted key, skip to ':', convert. */
+static int field_int(const char *body, const char *key) {
+    char pat[24]; snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(body, pat);
+    if (!p) return -1;
+    p = strchr(p, ':');
+    if (!p) return -1;
+    return atoi(p + 1);
+}
+
+static float field_float(const char *body, const char *key) {
+    char pat[24]; snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(body, pat);
+    if (!p) return -1.0f;
+    p = strchr(p, ':');
+    if (!p) return -1.0f;
+    return (float)atof(p + 1);
+}
+
+static void bad_reply_throttled(const char *why) {
+    int64_t now = esp_timer_get_time();
+    if (now - g_bad_last_us < BAD_REPLY_GAP_US) return;
+    g_bad_last_us = now;
+    ESP_LOGW(TAG, "cloud brain reply %s; keeping the last goal", why);
+}
+
+static void worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(g_req_sem, portMAX_DELAY);
+        xSemaphoreTake(g_mx, portMAX_DELAY);
+        int fish = g_req_fish; uint8_t gen = g_req_gen; char st[400]; strcpy(st, g_req_state);
+        g_req_fish = -1; g_busy = true;
+        xSemaphoreGive(g_mx);
+
+        int64_t t0 = esp_timer_get_time();
+        goal_t g = { .id = GOAL_COUNT, .urgency = 0, .confidence = 1.0f, .runner_up = GOAL_COUNT };
+        bool ok = false;
+        char body[BRAIN_BODY_CAP]; body[0] = 0;
+
+        esp_http_client_config_t cfg = {
+            .url = CONFIG_POCKET_TANK_BRAIN_URL,
+            .method = HTTP_METHOD_POST,
+            .timeout_ms = BRAIN_TIMEOUT_MS,
+            .disable_auto_redirect = false,
+        };
+        esp_http_client_handle_t c = esp_http_client_init(&cfg);
+        if (c) {
+            esp_http_client_set_header(c, "Content-Type", "text/plain");
+            esp_http_client_set_header(c, "X-Brain-Key", CONFIG_POCKET_TANK_BRAIN_KEY);  /* header only; never logged */
+            esp_http_client_set_post_field(c, st, strlen(st));
+            esp_err_t e = esp_http_client_perform(c);
+            int status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
+            if (status == 200) {
+                int r = esp_http_client_read(c, body, sizeof body - 1);
+                if (r > 0) body[r] = 0; else body[0] = 0;
+            }
+            esp_http_client_cleanup(c);
+
+            if (status == 200) {
+                int goal = field_int(body, "goal");
+                int urgency = field_int(body, "urgency");
+                float conf = field_float(body, "confidence");
+                int runner_up = field_int(body, "runner_up");
+                if (goal < 0 || goal >= GOAL_COUNT) {
+                    bad_reply_throttled("goal out of range");
+                } else if (urgency < 0 || urgency > 9) {
+                    bad_reply_throttled("urgency out of range");
+                } else if (conf < 0.0f || conf > 1.0f) {
+                    bad_reply_throttled("confidence out of range");
+                } else if (runner_up < 0 || runner_up > GOAL_COUNT) {
+                    bad_reply_throttled("runner_up out of range");
+                } else {
+                    g.id = (goal_id_t)goal;
+                    g.urgency = (float)urgency;
+                    g.confidence = conf;
+                    g.runner_up = runner_up == GOAL_COUNT ? GOAL_COUNT : (goal_id_t)runner_up;
+                    ok = true;
+                }
+            }
+        }
+
+        int64_t dt = esp_timer_get_time() - t0;
+        if (ok) {
+            ESP_LOGI(TAG, "%s -> %s urgency %.0f p=%.2f [%lu ms]", st,
+                     g.id < GOAL_COUNT ? GOAL_NAMES[g.id] : "?", g.urgency, g.confidence,
+                     (unsigned long)(dt / 1000));
+        }
+        xSemaphoreTake(g_mx, portMAX_DELAY);
+        if (ok) { g_resp_goal = g; g_resp_fish = fish; g_resp_gen = gen; g_decisions++; }
+        g_busy = false;
+        xSemaphoreGive(g_mx);
+    }
+}
+
+bool net_brain_init(void) {
+    g_mx = xSemaphoreCreateMutex();
+    g_req_sem = xSemaphoreCreateBinary();
+    /* the HTTP worker on core 1; render/tank own core 0. No model, no PSRAM:
+       only the task and the signalling semaphores. */
+    if (!g_mx || !g_req_sem ||
+        xTaskCreatePinnedToCore(worker, "net_brain", BRAIN_STACK, NULL, BRAIN_PRIO, &g_task, BRAIN_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "cloud brain worker start failed");
+        return false;
+    }
+    ESP_LOGI(TAG, "cloud brain worker up (core %d)", BRAIN_CORE);
+    return true;
+}
+
+bool net_brain_ready(void) {
+    if (g_task == NULL) return false;
+    int64_t now = esp_timer_get_time();
+    if (now - g_ready_at_us < READY_CACHE_US) return g_ready_cache;
+    char ip[32];
+    g_ready_cache = net_port_ip(ip, sizeof ip);
+    g_ready_at_us = now;
+    return g_ready_cache;
+}
+
+void net_brain_boot_join(void) {
+    char ssid[NET_SSID_MAX + 1], pass[NET_PASS_MAX + 1];
+    if (!net_port_creds_get(ssid, pass)) return;   /* no saved creds: no-op, never block */
+    net_port_connect_start(ssid, pass);
+    ESP_LOGI(TAG, "boot join saved network '%s'", ssid);   /* SSID only; the password is never logged */
+}
+
+static int pick_next(const tank_t *t) {
+    for (int k = 0; k < N_FISH_SLOTS; k++) {               /* (every swimmer: visitors too; a fish next door is not asked) */
+        int i = (g_next + k) % N_FISH_SLOTS;
+        if (g_pending[i] && !tank_swims(t, i)) g_pending[i] = false;
+        if (!g_pending[i]) continue;
+        const fish_t *f = &t->fish[i];
+        if (f->hunger > 8.0f && f->goal.id != GOAL_SEEK_FOOD) return i;
+    }
+    for (int k = 0; k < N_FISH_SLOTS; k++) {
+        int i = (g_next + k) % N_FISH_SLOTS;
+        if (g_pending[i]) return i;
+    }
+    return -1;
+}
+
+goal_t net_brain_advisor(const tank_t *t, int fish_idx, bool request) {
+    const fish_t *f = &t->fish[fish_idx];
+    goal_t out = f->goal;
+    if (g_task == NULL) return out;
+    xSemaphoreTake(g_mx, portMAX_DELAY);
+    if (t->roster_shift != g_gen) { g_gen = t->roster_shift;   /* (slots shifted - an arrival shifts none: its decisions stand) */
+        memset(g_pending, 0, sizeof g_pending); if (g_resp_gen != g_gen) g_resp_fish = -1; }
+    if (g_resp_fish == fish_idx && g_resp_gen != g_gen) g_resp_fish = -1;   /* asked of the slot's last tenant */
+    if (g_resp_fish == fish_idx) {
+        if (g_resp_goal.id < GOAL_COUNT) out = g_resp_goal;
+        g_resp_fish = -1;
+    }
+    if (request) g_pending[fish_idx] = true;
+    if (!g_busy && g_req_fish < 0 && g_pending[fish_idx] && pick_next(t) == fish_idx) {
+        g_pending[fish_idx] = false;
+        g_next = (fish_idx + 1) % N_FISH_SLOTS;
+        advisor_core_encode(t, fish_idx, g_req_state, sizeof g_req_state);
+        g_req_fish = fish_idx; g_req_gen = g_gen;
+        xSemaphoreGive(g_req_sem);
+    }
+    xSemaphoreGive(g_mx);
+    return out;
+}

@@ -113,6 +113,18 @@ menu "pocket-tank"
             `wifi join` console verbs - never at boot; `wifi off` tears it back
             down to reclaim RAM. Off: net_port_stub.c answers every network ask
             NET_ERR_RADIO, and every `wifi` verb answers WIFI|fail|no-radio.
+    config POCKET_TANK_BRAIN_URL
+        string "Cloud brain URL (POST /decide)"
+        default "http://161.33.9.119:8080/decide"
+        depends on POCKET_TANK_WIFI
+    config POCKET_TANK_BRAIN_KEY
+        string "Cloud brain key (X-Brain-Key; plaintext by design, see the security memo)"
+        default "41ff4e4e07dfa79133767e64d958eb22"
+        depends on POCKET_TANK_WIFI
+    config POCKET_TANK_BRAIN_AUTOJOIN
+        bool "Join a saved Wi-Fi at boot so the cloud brain can drive"
+        default y
+        depends on POCKET_TANK_WIFI
     config POCKET_TANK_RADIO_HOSTED
         bool "The P4's radio: the C6 beside it through esp_hosted, the tank link through our relay"
         default n

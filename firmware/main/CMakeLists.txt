@@ -20,7 +20,7 @@ else()
 endif()
 list(APPEND SRCS "${CMAKE_CURRENT_LIST_DIR}/../../common/wifi_console.c")   # Task 13a: the on-demand wifi console (the same translation over every port)
 if(CONFIG_POCKET_TANK_WIFI)   # Task 13c: board-direct chat over the S3's own radio (core + device seam)
-    list(APPEND SRCS net_llm.c net_llm_esp.c)
+    list(APPEND SRCS net_llm.c net_llm_esp.c net_brain.c)
 else()                        # no-radio / hosted / espnow: a plain no-wifi stub, never a link error
     list(APPEND SRCS net_llm_stub.c)
 endif()

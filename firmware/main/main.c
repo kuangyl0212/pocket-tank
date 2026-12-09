@@ -40,6 +40,9 @@
 #include "radio_hosted.h"
 #include "home_net.h"
 #endif
+#ifdef CONFIG_POCKET_TANK_WIFI
+#include "net_brain.h"
+#endif
 #include "update.h"
 #include "advanced.h"
 #include "shelf.h"
@@ -2545,7 +2548,12 @@ static void tank_task(void *arg) {
                                                                        does not run here) */ }   /* THE JELLY TANK: no fish tank under it (its clock alone, for the pages' blinks) */
         else {
         ob_wait();                                        /* (the octopus's picture from core 1, done before anything of it moves) */
-        tank_tick(&tank, dt, llm_ok ? advisor_llm_esp : advisor_rules);
+        advisor_fn adv = advisor_rules;
+        if (llm_ok) adv = advisor_llm_esp;
+#ifdef CONFIG_POCKET_TANK_WIFI
+        if (net_brain_ready()) adv = net_brain_advisor;   /* 云端优先 */
+#endif
+        tank_tick(&tank, dt, adv);
         progression_tick(&tank, dt);
         }
         battery_frame(now);
@@ -3384,6 +3392,10 @@ void app_main(void) {
         }
     }
     tank_init(&tank, (uint32_t)esp_timer_get_time() ^ 0xC0FFEEu);
+#ifdef CONFIG_POCKET_TANK_WIFI
+    net_brain_init();
+    if (CONFIG_POCKET_TANK_BRAIN_AUTOJOIN) net_brain_boot_join();
+#endif
     tank_entropy = esp_random;                /* fish and tank IDs (the tank link, 0.4): the hardware RNG */
     progression_cap_hook = cap_breach;        /* THE CAP's guard: a tank past POP_CAP says so once in the log */
     tank_link_swim_hook = swim_breach;        /* ... and THE SWIM LIMIT's: more than 2 visitors or 7 swimming (0.4.1) */
