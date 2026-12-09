@@ -403,7 +403,11 @@ enum {
 typedef struct {
     char   name[FISH_NAME_MAX + 1]; /* display name: the roster preset's until the
                                      * keeper renames it (setup.c); saved per fish */
-    const char *model_name; /* one of TRAINED_NAMES: the token the v2 model sees */
+    uint32_t model_idx;     /* index into TRAINED_NAMES: the token the v2 model sees.
+                             * A 4-byte integer, never a pointer: the board is 32-bit
+                             * and the Android renderer is 64-bit, and a pointer here
+                             * shifts every float after it (the companion snapshot is
+                             * the raw tank_t). The token is read via fish_model_name. */
     int    preset;          /* roster index (colors, base size, temperament) */
     float x, y;
     float heading;          /* radians */
@@ -569,6 +573,15 @@ typedef struct {
     double   door_seen;         /* tank clock of its last visit next door (the neighbor ages like a zone) */
     double   door_refused;      /* tank clock until which a door refused it is glass for it */
 } fish_t;
+
+/* The v2 model's token for this fish. Stored as an index so the tank_t wire
+ * layout is ISA-independent (see model_idx). */
+static inline const char *fish_model_name(const fish_t *f) {
+    return TRAINED_NAMES[f->model_idx % N_TRAINED_NAMES];
+}
+static inline void fish_model_set(fish_t *f, int preset_or_slot) {
+    f->model_idx = (uint32_t)(preset_or_slot % N_TRAINED_NAMES);
+}
 enum { DOOR_NONE, DOOR_HEADING, DOOR_ASKED, DOOR_PASSING, DOOR_ENTERING };
 
 /* THE PARAGON'S PARTS (0.4.3). The numbers are saved and travel on passports: never renumber, only append

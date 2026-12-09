@@ -538,7 +538,7 @@ void tank_make_fish(tank_t *t, int slot, int preset, float sociable, float bold,
     fish_t *f = &t->fish[slot];
     const preset_t *p = &ROSTER[preset];
     f->preset = preset; tank_set_name(t, slot, p->name);
-    f->model_name = TRAINED_NAMES[slot % N_TRAINED_NAMES];   /* names carry no signal */
+    fish_model_set(f, slot);           /* names carry no signal */
     f->x = tank_randf(t, TANK_FX0 + 90, TANK_FX1 - 90); f->y = tank_randf(t, 80, TANK_BOT - 90);
     f->heading = tank_randf(t, 0, TAU); tank_fish_face(f);
     f->speed = 0; f->target_speed = 0; f->wander = f->x * 0.05f;

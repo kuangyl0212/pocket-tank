@@ -58,7 +58,7 @@ void advisor_core_encode(const tank_t *t, int idx, char *out, size_t n) {
     sighting(f, fr >= 0 ? t->fish[fr].x : 0, fr >= 0 ? t->fish[fr].y : 0, fr >= 0, frs, sizeof frs);
     if (strcmp(frs, "none") == 0) snprintf(friend_s, sizeof friend_s, "none");
     else if (g_schema >= 3) snprintf(friend_s, sizeof friend_s, "%s", frs);            /* v3: no names */
-    else snprintf(friend_s, sizeof friend_s, "%s %s", t->fish[fr].model_name, frs);
+    else snprintf(friend_s, sizeof friend_s, "%s %s", fish_model_name(&t->fish[fr]), frs);
     sighting(f, t->bubble_x, t->bubble_y, true, bubble_s, sizeof bubble_s);
     { float rx, ry; tank_reef_spot(t, &rx, &ry);   /* the cluster once the keeper owns one, else the grass corner's spot */
       sighting(f, rx, ry, true, reef_s, sizeof reef_s); }
@@ -96,7 +96,7 @@ void advisor_core_encode(const tank_t *t, int idx, char *out, size_t n) {
         snprintf(out, n,
             "fish %s zone %d hunger %d energy %d stress %d curiosity %d bold %d social %d stage %s "
             "food %s shadow %s friend %s bubble %s reef %s wall %s last %s time %s",
-            f->model_name, row * 3 + col + 1,
+            fish_model_name(f), row * 3 + col + 1,
             drive9(f->hunger), drive9(f->energy), drive9(f->stress), drive9(f->curiosity),
             bold9, soc9, STAGE_NAMES[f->stage],
             food_s, shadow_s, friend_s, bubble_s, reef_s, wall_s,

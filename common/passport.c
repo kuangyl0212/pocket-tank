@@ -162,7 +162,7 @@ void passport_to_fish(const passport_t *p, fish_t *f) {
     f->parent_a = f->parent_b = -1;                      /* its parents are not slots of this tank */
     memcpy(f->name, p->name, sizeof f->name); f->name[FISH_NAME_MAX] = 0;
     f->preset = p->preset;
-    f->model_name = TRAINED_NAMES[p->preset % N_TRAINED_NAMES];
+    fish_model_set(f, p->preset);
     f->base_size = tank_roster_size(p->preset); f->turn_rate = tank_roster_turn(p->preset);
     f->size = p->size;
     f->color = p->color; f->fin = p->fin; f->accent = p->accent;

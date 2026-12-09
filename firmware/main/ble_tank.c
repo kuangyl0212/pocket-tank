@@ -8,6 +8,7 @@
  */
 #include "ble_tank.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -19,15 +20,25 @@
 
 #include "tank_snapshot.h"
 
-#define TANK_NOTIFY_PERIOD_MS (1000u / 15u)   /* 15 Hz */
+/* THE WIRE ABI (2026-12-09): the snapshot is a raw tank_t, shared with the
+ * 64-bit Android renderer. These pins make any pointer-width regression a
+ * firmware build error instead of fish drawn at the top of the glass. */
+_Static_assert(sizeof(fish_t) == 440, "fish_t wire size");
+_Static_assert(sizeof(tank_t) == 7600, "tank_t wire size");
+_Static_assert(offsetof(fish_t, model_idx) == 8, "fish_t.model_idx offset");
+_Static_assert(offsetof(fish_t, x) == 16, "fish_t.x offset");
+_Static_assert(offsetof(fish_t, y) == 20, "fish_t.y offset");
+_Static_assert(offsetof(fish_t, heading) == 24, "fish_t.heading offset");
+
+#define TANK_NOTIFY_PERIOD_MS 250u   /* 4 Hz raw tank_t; the phone interpolates to 60 fps */
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static tank_t s_slot;              /* the one pending snapshot (latest-wins) */
 static tank_t s_snap;              /* drained copy, encoded outside the lock */
 static bool s_have;
 
-/* Sized from the same shared zlib bound the encoder guards against, so the
- * static buffer can never be smaller than the encoder's capacity check. */
+/* V2: header + one raw tank_t. Sized from the shared frame cap so the static
+ * buffer can never be smaller than the encoder's capacity check. */
 static uint8_t s_frame[TANK_SNAPSHOT_FRAME_CAP];
 static uint8_t s_chunk[TANK_CHUNK_HEAD + TANK_CHUNK_PAYLOAD_MAX];
 
@@ -52,7 +63,14 @@ static bool send_chunk(uint16_t conn, uint16_t handle, uint16_t seq, uint16_t to
     s_chunk[1] = TANK_CHUNK_MAGIC1;
     memcpy(s_chunk + TANK_CHUNK_HEAD, payload, (size_t)pay_len);
 
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(s_chunk, TANK_CHUNK_HEAD + pay_len);
+    struct os_mbuf *om = NULL;
+    /* NimBLE's mbuf pool can be transiently empty when a raw tank_t frame is
+     * 32 back-to-back notifies: wait for the host task to release one instead
+     * of dropping the whole snapshot at seq 8/32. */
+    for (int tries = 0; tries < 8 && om == NULL; tries++) {
+        om = ble_hs_mbuf_from_flat(s_chunk, TANK_CHUNK_HEAD + pay_len);
+        if (om == NULL) vTaskDelay(pdMS_TO_TICKS(2));
+    }
     if (!om) return false;
     return ble_gatts_notify_custom(conn, handle, om) == 0;
 }
@@ -60,7 +78,7 @@ static bool send_chunk(uint16_t conn, uint16_t handle, uint16_t seq, uint16_t to
 void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool subscribed) {
     static uint32_t last_ms;
     if (!subscribed || conn == BLE_HS_CONN_HANDLE_NONE) return;
-    if (now_ms - last_ms < TANK_NOTIFY_PERIOD_MS) return;   /* 15 Hz throttle (wrap-safe) */
+    if (now_ms - last_ms < TANK_NOTIFY_PERIOD_MS) return;   /* 4 Hz throttle (wrap-safe) */
 
     /* Drain the one pending slot under the lock into a private copy; encode
      * from that copy unlocked. The critical section therefore protects every

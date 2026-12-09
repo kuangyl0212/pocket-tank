@@ -152,7 +152,7 @@ static void print_roster(const tank_t *t) {
     for (int i = 0; i < t->n_fish; i++) {
         const fish_t *f = &t->fish[i];
         printf("  %-5s (model token %-4s) %s bold %.2f social %.2f trust %.1f\n",
-               f->name, f->model_name, STAGE_NAMES[f->stage], f->bold, f->sociable, f->trust);
+               f->name, fish_model_name(f), STAGE_NAMES[f->stage], f->bold, f->sociable, f->trust);
         /* its genes (0.4): what it shows, what it carries, a mutation */
         printf("        id %08x, parents %08x %08x\n", f->uid, f->parent_uid[0], f->parent_uid[1]);
         printf("        %s / %s / %s, body %d markings %d; carries %s / %s / %s, body %d markings %d%s%s\n",
@@ -24005,7 +24005,7 @@ static int selftest_passport(void) {
         PCHECK(q.shape == f->shape && q.fins == f->fins && q.pattern == f->pattern && !memcmp(q.carried, f->carried, GENE_N)
                && q.mutated == f->mutated && q.from_b == f->from_b && q.from_carried == f->from_carried, "fish %d: its genes did not survive", i);
         passport_to_fish(&q, &g);
-        PCHECK(g.uid == f->uid && g.parent_a == -1 && g.model_name && g.base_size > 0 && g.turn_rate > 0, "fish %d: the passport made a broken fish", i);
+        PCHECK(g.uid == f->uid && g.parent_a == -1 && g.model_idx < N_TRAINED_NAMES && g.base_size > 0 && g.turn_rate > 0, "fish %d: the passport made a broken fish", i);
         PCHECK(g.shape == f->shape && g.pattern == f->pattern && !memcmp(g.carried, f->carried, GENE_N), "fish %d: the fish made from its passport lost its genes", i);
         passport_t r; passport_from_fish(&r, &g, a.uid, q.age_s);
         PCHECK(passport_write(&r, b3, sizeof b3) == n1 && !memcmp(b1, b3, n1), "fish %d: there and back again changed the passport", i);

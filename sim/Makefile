@@ -413,11 +413,10 @@ $(BUILD)/%.o: %.c
 clean:
 	rm -rf build build-round build-watch build-square build-p4 build-tab5 fishsim fishsim-round fishsim-watch fishsim-square fishsim-p4 fishsim-tab5 fishsim*-mixold
 
-# Task 3: the tank_t snapshot codec host test (plain gcc, no SDL). Builds the
-# codec + vendored miniz (common/miniz) beside selftest_tank_snapshot.c and runs
-# the round-trip / corruption / truncation / overflow checks.
-SNAPSHOT_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I../common -I../common/miniz -Wall -Wextra -Wno-unused-parameter
-SNAPSHOT_SRCS := selftest_tank_snapshot.c ../common/tank_snapshot.c ../common/miniz/miniz.c ../common/miniz/miniz_tdef.c ../common/miniz/miniz_tinfl.c
+# Task 3: the tank_t snapshot codec host test (plain gcc, no SDL, no miniz -
+# V3 is a zero-run RLE over the raw tank_t, so the board allocates nothing).
+SNAPSHOT_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I../common -Wall -Wextra -Wno-unused-parameter
+SNAPSHOT_SRCS := selftest_tank_snapshot.c ../common/tank_snapshot.c
 
 snapshot-test:
 	@mkdir -p build
