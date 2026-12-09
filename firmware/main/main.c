@@ -3300,6 +3300,9 @@ void app_main(void) {
     else if (provision_mode_wanted()) provision_mode_run(fb[0]);   /* just installed, no network yet: the page's Wi-Fi step, the glass dark */
 #endif
     s_rtc = rtc_port_init(board_i2c_bus());   /* wall clock for the ravenous rule (before the clockless night's sync) */
+#ifdef CONFIG_POCKET_TANK_WIFI
+    net_port_radio_preinit();   /* the driver's static buffers need a contiguous block: take it before BLE and the tank */
+#endif
     net_clock_boot(fb[0]);            /* no RTC chip, a stopped one, or a chip not yet on real time, with a saved network: the time from the internet, before the advisor takes the heap */
     battery_port_key_clear();         /* a PWR press on the TIME CHECK page (up to 30 s, nothing polls the key) is not a sleep press once the tank is up (0.4 rc) */
     /* the advisor's hot buffers (~70 KB of internal SRAM, advisor_llm_esp.c)

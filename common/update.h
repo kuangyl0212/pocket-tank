@@ -107,6 +107,10 @@ int  net_port_fail_reason(void);
  * connected. internal/psram_free: the heap figures the RAM gate (>= 20 KB
  * internal after join) reads; -1 when the port cannot measure them. */
 bool net_port_has_radio(void);
+/* preinit the radio driver (netif, event loop, station netif, esp_wifi_init) but do NOT start it:
+   the driver's static buffers need a contiguous internal-RAM block, so this is called at boot before
+   BLE and the tank take the heap. radio_up() falls back to it when the board did not preinit. */
+bool net_port_radio_preinit(void);
 bool net_port_ip(char *out, size_t cap);
 int  net_port_internal_free(void);
 int  net_port_psram_free(void);

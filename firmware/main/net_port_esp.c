@@ -287,6 +287,7 @@ static EventGroupHandle_t s_ev;
 #define EV_DISCONNECTED (1 << 1)
 #if !NET_HOSTED
 static esp_netif_t  *s_netif;                              /* (hosted: radio_hosted.c keeps it) */
+static bool          s_preinit, s_handlers;                /* driver inited at boot; event handlers registered once */
 #endif
 static bool          s_up, s_connected;
 static int64_t       s_sync_u, s_sync_at;            /* the post-join NTP result, waiting for the next poll to take */
@@ -325,6 +326,29 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         xEventGroupSetBits(s_ev, EV_GOT_IP);
     }
 }
+/* Task 4: init the driver as early as possible (before BLE/tank eat the internal RAM), but do not
+   start it. No event handlers here: s_ev is created in begin() and may still be NULL; they are
+   registered once by radio_up() on the first start. Idempotent. */
+bool net_port_radio_preinit(void) {
+#if NET_HOSTED
+    return true;                                            /* the C6 boots its own Wi-Fi (radio_hosted.c) */
+#else
+    if (s_preinit) return true;
+    ESP_LOGI(TAG, "radio preinit: internal heap %u KB free before", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    if (esp_netif_init() != ESP_OK) { ESP_LOGE(TAG, "radio preinit: esp_netif_init failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    if (esp_event_loop_create_default() != ESP_OK) { ESP_LOGE(TAG, "radio preinit: event loop failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    s_netif = esp_netif_create_default_wifi_sta();
+    if (!s_netif) { ESP_LOGE(TAG, "radio preinit: no station netif, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&cfg) != ESP_OK) { ESP_LOGE(TAG, "radio preinit: esp_wifi_init failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    s_preinit = true;
+    ESP_LOGI(TAG, "radio preinit: internal heap %u KB free after", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    return true;
+#endif
+}
 static bool radio_up(void) {
     if (s_up) return true;
 #if NET_HOSTED
@@ -354,16 +378,12 @@ static bool radio_up(void) {
     return true;
 #else
     ESP_LOGI(TAG, "radio up: internal heap %u KB, psram %u KB free before", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
-    if (esp_netif_init() != ESP_OK) return false;
-    if (esp_event_loop_create_default() != ESP_OK) return false;
-    s_netif = esp_netif_create_default_wifi_sta();
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&cfg) != ESP_OK) return false;
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    if (!s_preinit && !net_port_radio_preinit()) return false;   /* offline fallback: the boot did not preinit */
+    if (!s_handlers) {
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+        s_handlers = true;
+    }
     if (esp_wifi_start() != ESP_OK) return false;
     s_up = true;
     ESP_LOGI(TAG, "radio up: internal heap %u KB free after", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
@@ -955,14 +975,14 @@ static void do_clock(void) {
  * any in-flight op before this ran. */
 static void off_teardown_driver(void) {
 #if !NET_HOSTED
+    /* Task 4: stop only - the driver, netif, event loop and handlers stay up for the next scan/join,
+       which restarts with esp_wifi_start(). Deinit/destroy/delete would hand the fragmented heap back
+       and the next join could not re-init; stop failure is ignored (it may never have started). */
     if (s_up) {
-        esp_wifi_disconnect(); esp_wifi_stop(); esp_wifi_deinit();
-        esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);
-        esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi);
-        if (s_netif) { esp_netif_destroy_default_wifi(s_netif); s_netif = NULL; }
-        esp_event_loop_delete_default();
+        esp_wifi_disconnect();
+        esp_wifi_stop();
         s_up = false; s_connected = false;
-        ESP_LOGI(TAG, "radio off: internal heap %u KB free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+        ESP_LOGI(TAG, "radio off (driver kept for the next join): internal heap %u KB free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
     }
 #endif
     s_op = OP_NONE; s_state = NET_IDLE; s_ip[0] = 0;
