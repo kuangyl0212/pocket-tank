@@ -336,8 +336,9 @@ bool net_port_radio_preinit(void) {
     if (s_preinit) return true;
     ESP_LOGI(TAG, "radio preinit: internal heap %u KB free before", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
     if (esp_netif_init() != ESP_OK) { ESP_LOGE(TAG, "radio preinit: esp_netif_init failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
-    if (esp_event_loop_create_default() != ESP_OK) { ESP_LOGE(TAG, "radio preinit: event loop failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
-    s_netif = esp_netif_create_default_wifi_sta();
+    esp_err_t le = esp_event_loop_create_default();   /* INVALID_STATE: the loop already exists from an earlier partial preinit */
+    if (le != ESP_OK && le != ESP_ERR_INVALID_STATE) { ESP_LOGE(TAG, "radio preinit: event loop failed (%d), internal heap %u KB", (int)le, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    if (!s_netif) s_netif = esp_netif_create_default_wifi_sta();
     if (!s_netif) { ESP_LOGE(TAG, "radio preinit: no station netif, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     if (esp_wifi_init(&cfg) != ESP_OK) { ESP_LOGE(TAG, "radio preinit: esp_wifi_init failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
@@ -380,8 +381,11 @@ static bool radio_up(void) {
     ESP_LOGI(TAG, "radio up: internal heap %u KB, psram %u KB free before", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
     if (!s_preinit && !net_port_radio_preinit()) return false;   /* offline fallback: the boot did not preinit */
     if (!s_handlers) {
-        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
-        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+        if (esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL) != ESP_OK) return false;
+        if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL) != ESP_OK) {
+            esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);   /* roll back the first: keep the set atomic */
+            return false;
+        }
         s_handlers = true;
     }
     if (esp_wifi_start() != ESP_OK) return false;
