@@ -18,10 +18,12 @@
  */
 #include "ble_bridge.h"
 
+#include "audio_port.h"
 #include "ble_line.h"
 #include "ble_scene.h"
 #include "ble_stat.h"
 #include "ble_tank.h"
+#include "brightness.h"
 #include "director.h"
 #include "progression.h"
 #include "setup.h"
@@ -444,8 +446,9 @@ void ble_bridge_poll(tank_t *t) {
         int al = 0;
         for (int i = 0; i < ALGAE_CELLS; i++) al += t->algae[i] > 0;
         float fps = s_frames * 1000000.0f / (float)(now - s_stat_last);
-        ble_stat_json(s_last_stat, (int)sizeof s_last_stat, f, hu, pe, (int)t->ravenous, t->night ? 1 : 0,
-                      al, (int)t->sd_balance, t->trickle_off ? 0 : 1, fps);
+        ble_stat_json(s_last_stat, (int)sizeof s_last_stat, f, hu, pe, (int)t->ravenous,
+                      t->night ? 1 : 0, al, (int)t->sd_balance, t->trickle_off ? 0 : 1,
+                      fps, brightness_level(), audio_port_volume());
         s_frames = 0;
         s_stat_last = now;
         notify_handle(s_stat_handle, s_last_stat, (int)strlen(s_last_stat));
