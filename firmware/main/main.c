@@ -3300,8 +3300,20 @@ void app_main(void) {
     else if (provision_mode_wanted()) provision_mode_run(fb[0]);   /* just installed, no network yet: the page's Wi-Fi step, the glass dark */
 #endif
     s_rtc = rtc_port_init(board_i2c_bus());   /* wall clock for the ravenous rule (before the clockless night's sync) */
+    {   /* BLE RAM gate: report internal free + largest block just before the
+           controller comes up, to tell "total too small" from "fragmented". */
+        const size_t free_in = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        const size_t big_in = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        ESP_LOGI(TAG, "pre-ble: internal free %u KB, largest block %u KB",
+                 (unsigned)(free_in / 1024), (unsigned)(big_in / 1024));
+    }
+    ble_bridge_start();               /* the companion app: BLE console + 1 Hz stat (ble_bridge.h; Wi-Fi stays off).
+                                       BLE first: take the big contiguous internal block before Wi-Fi preinit. */
 #ifdef CONFIG_POCKET_TANK_WIFI
-    net_port_radio_preinit();   /* the driver's static buffers need a contiguous block: take it before BLE and the tank */
+    net_port_radio_preinit();   /* the driver's static buffers need a contiguous block: take it before the tank */
+    ESP_LOGI(TAG, "post-preinit: internal free %u KB, largest block %u KB",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
 #endif
     net_clock_boot(fb[0]);            /* no RTC chip, a stopped one, or a chip not yet on real time, with a saved network: the time from the internet, before the advisor takes the heap */
     battery_port_key_clear();         /* a PWR press on the TIME CHECK page (up to 30 s, nothing polls the key) is not a sleep press once the tank is up (0.4 rc) */
@@ -3379,7 +3391,6 @@ void app_main(void) {
     audio_port_init(board_i2c_bus());  /* the sound bank + player task (docs/AUDIO.md); silent without the codec */
     tank_events_set(on_tank_event, NULL);
     director_init();                  /* serial scenario console (filming / bench) */
-    ble_bridge_start();               /* the companion app: BLE console + 1 Hz stat (ble_bridge.h; Wi-Fi stays off) */
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
     radio_hosted_boot();              /* the home tank's radio chip: greet it if it was just updated (radio_hosted.h) */
 #endif

@@ -1049,7 +1049,14 @@ static void begin(int op) {
     if (!s_task && xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1) != pdPASS) {   /* (the review's 4: net_port_off deletes it) */
         s_task = NULL; s_hn.wbusy = false; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED; ESP_LOGE(TAG, "radio: no room for the network's task"); return; }
 #else
-    if (!s_task) xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1);
+    if (!s_task) {
+        if (xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1) != pdPASS) {
+            s_task = NULL; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED;
+            ESP_LOGE(TAG, "radio: no room for the net worker (%u KB free)",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+            return;
+        }
+    }
 #endif
     s_op = op; s_state = NET_BUSY; s_err = NET_ERR_NONE; s_abort = false;
     xTaskNotify(s_task, (uint32_t)op, eSetValueWithOverwrite);
