@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define BRAIN_STACK   8192
 #define BRAIN_PRIO    4
@@ -43,7 +44,6 @@ static bool g_pending[N_FISH_SLOTS]; static int g_next;
 /* the roster a request was made against (tank_t.roster_shift): a fish sold
  * shifts the slots, and a decision asked for the old ones is dropped */
 static uint8_t g_gen, g_req_gen, g_resp_gen;
-static uint32_t g_decisions;
 static int64_t g_ready_at_us; static bool g_ready_cache;
 static int64_t g_bad_last_us;
 
@@ -102,29 +102,31 @@ static void worker(void *arg) {
             esp_err_t e = esp_http_client_perform(c);
             int status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
             if (status == 200) {
-                int r = esp_http_client_read(c, body, sizeof body - 1);
-                if (r > 0) body[r] = 0; else body[0] = 0;
+                int off = 0, r;
+                while (off < (int)sizeof body - 1 &&
+                       (r = esp_http_client_read(c, body + off, sizeof body - 1 - off)) > 0) off += r;
+                body[off] = 0;
             }
             esp_http_client_cleanup(c);
 
             if (status == 200) {
                 int goal = field_int(body, "goal");
-                int urgency = field_int(body, "urgency");
+                float urg = field_float(body, "urgency");
                 float conf = field_float(body, "confidence");
                 int runner_up = field_int(body, "runner_up");
                 if (goal < 0 || goal >= GOAL_COUNT) {
                     bad_reply_throttled("goal out of range");
-                } else if (urgency < 0 || urgency > 9) {
+                } else if (urg < 0.0f || urg > 9.0f) {
                     bad_reply_throttled("urgency out of range");
-                } else if (conf < 0.0f || conf > 1.0f) {
+                } else if (!isfinite(conf) || conf < 0.0f || conf > 1.0f) {
                     bad_reply_throttled("confidence out of range");
                 } else if (runner_up < 0 || runner_up > GOAL_COUNT) {
                     bad_reply_throttled("runner_up out of range");
                 } else {
                     g.id = (goal_id_t)goal;
-                    g.urgency = (float)urgency;
+                    g.urgency = urg;
                     g.confidence = conf;
-                    g.runner_up = runner_up == GOAL_COUNT ? GOAL_COUNT : (goal_id_t)runner_up;
+                    g.runner_up = (goal_id_t)runner_up;
                     ok = true;
                 }
             }
@@ -137,7 +139,7 @@ static void worker(void *arg) {
                      (unsigned long)(dt / 1000));
         }
         xSemaphoreTake(g_mx, portMAX_DELAY);
-        if (ok) { g_resp_goal = g; g_resp_fish = fish; g_resp_gen = gen; g_decisions++; }
+        if (ok) { g_resp_goal = g; g_resp_fish = fish; g_resp_gen = gen; }
         g_busy = false;
         xSemaphoreGive(g_mx);
     }
@@ -151,6 +153,9 @@ bool net_brain_init(void) {
     if (!g_mx || !g_req_sem ||
         xTaskCreatePinnedToCore(worker, "net_brain", BRAIN_STACK, NULL, BRAIN_PRIO, &g_task, BRAIN_CORE) != pdPASS) {
         ESP_LOGE(TAG, "cloud brain worker start failed");
+        if (g_task) { vTaskDelete(g_task); g_task = NULL; }
+        if (g_mx) { vSemaphoreDelete(g_mx); g_mx = NULL; }
+        if (g_req_sem) { vSemaphoreDelete(g_req_sem); g_req_sem = NULL; }
         return false;
     }
     ESP_LOGI(TAG, "cloud brain worker up (core %d)", BRAIN_CORE);
