@@ -1,0 +1,6 @@
+include("${CHECK_FILE}")
+foreach(kv IN LISTS CASE_CFG)
+    string(REGEX MATCH "^([^=]+)=(.*)$" _ "${kv}")
+    set("${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
+endforeach()
+pt_wifi_slim_check()
