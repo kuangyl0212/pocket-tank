@@ -17,6 +17,11 @@ CONFIG_POCKET_TANK_WIFI=y
 # ---- BLE + Wi-Fi concurrent on the one radio: software coexistence ----
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
+# ---- BLE bonds survive a reboot. The cmd characteristic is WRITE_ENC, so a
+#      bond kept only in RAM makes every command fail after a power cycle
+#      while the phone still holds its half of the key. ----
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+
 # ---- lean Wi-Fi buffers (the RAM gate, Task 13a): static RX 2, dynamic RX/TX 8.
 #      The defaults file sets 6/12 for the OTA trickle; this companion build
 #      keeps the station light. Actual headroom is measured on hardware and
