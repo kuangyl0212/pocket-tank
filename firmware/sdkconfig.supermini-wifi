@@ -32,7 +32,8 @@ CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
 # RX_BA_WIN must be <= 2 * static RX buffer num (esp_wifi config check)
 CONFIG_ESP_WIFI_RX_BA_WIN=4
 
-# ---- cloud fish brain: where the /decide POST goes, its header key, boot join ----
+# ---- cloud fish brain: where the /decide POST goes. The per-device token
+#      and optional name are provisioned into NVS (namespace "brain"), never a
+#      build-time key. Boot joins the saved network when AUTOJOIN is on. ----
 CONFIG_POCKET_TANK_BRAIN_URL="http://161.33.9.119:8080/decide"
-CONFIG_POCKET_TANK_BRAIN_KEY="41ff4e4e07dfa79133767e64d958eb22"
 CONFIG_POCKET_TANK_BRAIN_AUTOJOIN=y

@@ -117,10 +117,6 @@ menu "pocket-tank"
         string "Cloud brain URL (POST /decide)"
         default "http://161.33.9.119:8080/decide"
         depends on POCKET_TANK_WIFI
-    config POCKET_TANK_BRAIN_KEY
-        string "Cloud brain key (X-Brain-Key; plaintext by design, see the security memo)"
-        default "41ff4e4e07dfa79133767e64d958eb22"
-        depends on POCKET_TANK_WIFI
     config POCKET_TANK_BRAIN_AUTOJOIN
         bool "Join a saved Wi-Fi at boot so the cloud brain can drive"
         default y

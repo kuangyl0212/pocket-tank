@@ -7,13 +7,15 @@
  * does not run the local model — it POSTs the encoded state line to the cloud
  * /decide endpoint and parses the 4-field reply JSON.
  *
- * Privacy: the brain key goes into the X-Brain-Key header only, inside the
- * worker; it is never written to a log, a reply line, or an error message.
- * The state line is not a secret; the key is not the state.
+ * Privacy: the per-device token goes into the X-Device-Token header only,
+ * inside the worker; it is read fresh from NVS for every request and is never
+ * written to a log, a reply line, or an error message. The state line is not
+ * a secret; the token is not the state.
  */
 #include "net_brain.h"
 #include "update.h"
 #include "advisor_core.h"
+#include "brain_cred.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -87,6 +89,10 @@ static void worker(void *arg) {
         goal_t g = { .id = GOAL_COUNT, .urgency = 0, .confidence = 1.0f, .runner_up = GOAL_COUNT };
         bool ok = false;
         char body[BRAIN_BODY_CAP]; body[0] = 0;
+        char token[BRAIN_TOKEN_LEN + 1] = {0};
+        char device_id[13] = {0};
+        char device_name[BRAIN_NAME_LEN + 1] = {0};
+        bool have_token = brain_cred_get(token);   /* fresh from NVS for this request */
 
         esp_http_client_config_t cfg = {
             .url = CONFIG_POCKET_TANK_BRAIN_URL,
@@ -95,9 +101,13 @@ static void worker(void *arg) {
             .disable_auto_redirect = false,
         };
         esp_http_client_handle_t c = esp_http_client_init(&cfg);
-        if (c) {
+        if (c && have_token) {
+            brain_cred_device_id(device_id);
             esp_http_client_set_header(c, "Content-Type", "text/plain");
-            esp_http_client_set_header(c, "X-Brain-Key", CONFIG_POCKET_TANK_BRAIN_KEY);  /* header only; never logged */
+            esp_http_client_set_header(c, "X-Device-Id", device_id);
+            esp_http_client_set_header(c, "X-Device-Token", token);   /* header only; never logged */
+            if (brain_cred_name(device_name) && device_name[0])
+                esp_http_client_set_header(c, "X-Device-Name", device_name);
             esp_http_client_set_post_field(c, st, strlen(st));
             esp_err_t e = esp_http_client_perform(c);
             int status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
@@ -106,6 +116,8 @@ static void worker(void *arg) {
                 while (off < (int)sizeof body - 1 &&
                        (r = esp_http_client_read(c, body + off, sizeof body - 1 - off)) > 0) off += r;
                 body[off] = 0;
+            } else if (status == 401) {
+                ESP_LOGW(TAG, "unauthorized; check the device token");
             }
             esp_http_client_cleanup(c);
 
@@ -130,7 +142,13 @@ static void worker(void *arg) {
                     ok = true;
                 }
             }
+        } else if (c) {
+            esp_http_client_cleanup(c);
+            bad_reply_throttled("no device token");   /* no stored token: no request, keep the last goal */
         }
+        memset(token, 0, sizeof token);
+        memset(device_id, 0, sizeof device_id);
+        memset(device_name, 0, sizeof device_name);
 
         int64_t dt = esp_timer_get_time() - t0;
         if (ok) {
@@ -167,7 +185,8 @@ bool net_brain_ready(void) {
     int64_t now = esp_timer_get_time();
     if (now - g_ready_at_us < READY_CACHE_US) return g_ready_cache;
     char ip[32];
-    g_ready_cache = net_port_ip(ip, sizeof ip);
+    bool have_ip = net_port_ip(ip, sizeof ip);
+    g_ready_cache = have_ip && brain_cred_has();   /* no token: fall back before any request */
     g_ready_at_us = now;
     return g_ready_cache;
 }

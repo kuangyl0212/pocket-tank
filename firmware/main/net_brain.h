@@ -2,9 +2,9 @@
  *
  * Same mailbox shape as advisor_llm_esp.h: the advisor call returns at once,
  * the async HTTP exchange runs on a FreeRTOS worker pinned to core 1, so the
- * tank/director task never blocks on the network. When the station has no IP,
- * net_brain_ready() is false and the tank falls back to the local LLM / rules
- * without a restart.
+ * tank/director task never blocks on the network. When the station has no IP
+ * or no per-device token is stored, net_brain_ready() is false and the tank
+ * falls back to the local LLM / rules without a restart.
  */
 #ifndef NET_BRAIN_H
 #define NET_BRAIN_H
