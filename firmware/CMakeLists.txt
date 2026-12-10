@@ -87,10 +87,8 @@ endif()
 project(pocket_tank)
 # the cloud-brain station build (sdkconfig.supermini-wifi) must fail at configure,
 # not at runtime: the lean Wi-Fi buffer set is the RAM gate for BLE + Wi-Fi on one radio.
-if("${CONFIG_POCKET_TANK_BRAIN_AUTOJOIN}" STREQUAL "y")
-    include(${CMAKE_CURRENT_LIST_DIR}/cmake/wifi_slim_check.cmake)
-    pt_wifi_slim_check()
-endif()
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/wifi_slim_check.cmake)
+pt_wifi_slim_check_if_cloud_brain()
 # THE RADIO'S ROOM (0.4.3, Strato 11-23: the big screens ship with the tank link): the hosted stack and the Wi-Fi it
 # rides on are compiled for size in the radio image only - the tank's own code keeps -O2 (CONFIG_COMPILER_OPTIMIZATION_PERF),
 # and every other image, the plain P4's too, is built as it was. Without this the radio image was 0x281000 B, 4 KB past

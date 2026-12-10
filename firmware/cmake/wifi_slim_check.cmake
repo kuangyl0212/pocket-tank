@@ -1,6 +1,6 @@
 # configure-time gate for the cloud-brain station build (sdkconfig.supermini-wifi):
 # the lean Wi-Fi buffer set is the RAM gate for BLE + Wi-Fi on the one radio.
-# Included only when CONFIG_POCKET_TANK_BRAIN_AUTOJOIN=y (see firmware/CMakeLists.txt);
+# Runs only when CONFIG_POCKET_TANK_BRAIN_AUTOJOIN=y (pt_wifi_slim_check_if_cloud_brain);
 # the shipping no-radio stub build never reaches here.
 function(pt_wifi_slim_check)
     set(pt_bad "")
@@ -46,4 +46,12 @@ function(pt_wifi_slim_check)
     endif()
 
     message(STATUS "pocket-tank: cloud-brain station build - Wi-Fi slim buffer set verified")
+endfunction()
+
+# Guarded entry point: the check fires only for the cloud-brain station build;
+# the shipping no-radio stub build (marker off) skips it entirely.
+function(pt_wifi_slim_check_if_cloud_brain)
+    if("${CONFIG_POCKET_TANK_BRAIN_AUTOJOIN}" STREQUAL "y")
+        pt_wifi_slim_check()
+    endif()
 endfunction()

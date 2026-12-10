@@ -495,6 +495,12 @@ net-llm-test:
 	$(CC) $(NET_LLM_CFLAGS) $(NET_LLM_SRCS) -o build/net-llm-test -lm
 	./build/net-llm-test
 
+# Task 1: the cloud-brain station Wi-Fi slim buffer configure gate. Plain
+# cmake -P harness (firmware/tools/wifi_slim_check_test.cmake forks the check
+# per case); the target fails if any case fails.
+wifi-slim-check-test:
+	cmake -P ../firmware/tools/wifi_slim_check_test.cmake
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test wifi-slim-check-test
