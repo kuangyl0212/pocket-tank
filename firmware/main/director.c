@@ -43,6 +43,8 @@ bool net_port_set_manifest_url(const char *url);
 #include "audio.h"
 #include "notice.h"
 #include "wifi_console.h"
+#include "brain_cmd.h"
+#include "brain_cred.h"
 #include "net_llm.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -89,6 +91,13 @@ static const char *TAG = "director";
 /* Task 13a: a WIFI| reply line rides the existing tee (TAG "director"); the
  * console owns the line, this just hands it to the BLE OUT/log path. */
 static void director_wifi_out(const char *line, void *ctx) { (void)ctx; ESP_LOGI(TAG, "%s", line); }
+/* Task 5: bridge the brain parser's injected store to the NVS credential setters.
+ * Only the two provisioning keys are accepted; anything else is refused. */
+static bool brain_cred_store_cb(const char *key, const char *value) {
+    if (!strcmp(key, "token")) return brain_cred_set(value);
+    if (!strcmp(key, "name"))  return brain_cred_set_name(value);
+    return false;
+}
 static void *pk_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }   /* (pkcheck's scratch frame) */
 static void pk_free(void *p) { heap_caps_free(p); }
 
@@ -356,6 +365,7 @@ static void rp_pin(tank_t *t) {
     }
 }
 static void run(tank_t *t, char *line) {
+    if (brain_cmd_handle(line, brain_cred_store_cb, director_wifi_out, NULL)) return;   /* Task 5: per-device brain token/name provisioning */
     if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
     if (net_llm_handle(line, director_wifi_out, NULL)) return;         /* Task 13c: board-direct chat (llm url/key/model/show, chat <text>) */
     if (!strncmp(line, "wifi forget", 11) && (!line[11] || line[11] == ' ')) {

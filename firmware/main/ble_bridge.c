@@ -2,7 +2,7 @@
  *
  * Services (pinned by the plan):
  *   NUS  6E400001-B5A3-F393-E0A9-E50E24DCCA9E
- *     cmd 6E400002-...  WRITE | WRITE_NO_RSP   -> ble_line (tank task drains)
+ *     cmd 6E400002-...  WRITE | WRITE_NO_RSP | WRITE_ENC -> ble_line (tank task drains; bonded link only)
  *     out 6E400003-...  NOTIFY                 <- reply lines (the log tee)
  *   STAT 6E400005-B5A3-F393-E0A9-E50E24DCCA9E
  *     stat 6E400006-... READ | NOTIFY, 1 Hz    <- {"f":..,"hu":..,...}
@@ -44,6 +44,10 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+
+/* Provided by the NimBLE config store (store/config); no public header exposes
+ * the init entry, matching the upstream NimBLE peripheral examples. */
+void ble_store_config_init(void);
 
 static const char *TAG = "pocket-tank";
 
@@ -160,7 +164,7 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
       .uuid = &nus_svc_uuid.u,
       .characteristics = (struct ble_gatt_chr_def[]) {
           { .uuid = &cmd_chr_uuid.u, .access_cb = cmd_access,
-            .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP },
+            .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC },
           { .uuid = &out_chr_uuid.u, .access_cb = out_access,
             .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_out_handle },
           { 0 } } },
@@ -233,6 +237,16 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             s_scene_motion_last = s_scene_slow_last = 0; }          /* a fresh subscriber gets both frames at once */
         if (event->subscribe.attr_handle == s_tank_handle) s_tank_notify = event->subscribe.cur_notify != 0;
         break;
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        /* encrypted bit comes from the connection descriptor; no peer
+         * identity, token, or name is logged here. */
+        struct ble_gap_conn_desc desc;
+        int enc = 0;
+        if (ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0)
+            enc = desc.sec_state.encrypted;
+        ESP_LOGI(TAG, "encrypted=%d status=%d", enc, event->enc_change.status);
+        break;
+    }
     default:
         break;
     }
@@ -369,6 +383,15 @@ void ble_bridge_start(void) {
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) { ESP_LOGW(TAG, "ble: nimble init failed (%d) - companion off", err); return; }
     ble_hs_cfg.sync_cb = ble_on_sync;
+    /* Just Works bonding (Task 5): LE Secure Connections + bonded link, no
+     * MITM/passkey path (documented limitation). The CMD characteristic below
+     * requires encryption, so an unbonded central cannot write provisioning. */
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set("PocketReef");
@@ -380,6 +403,7 @@ void ble_bridge_start(void) {
     if (rc) { ESP_LOGW(TAG, "ble: gatts rc %d - companion off", rc); return; }
     s_orig_vprintf = esp_log_set_vprintf(tee_vprintf);             /* replies flow to the app from here on */
     s_stat_last = esp_timer_get_time();
+    ble_store_config_init();
     nimble_port_freertos_init(host_task);
 }
 
