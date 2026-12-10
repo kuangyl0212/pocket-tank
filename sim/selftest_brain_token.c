@@ -73,11 +73,14 @@ int main(void) {
     assert(strcmp(g_reply, "BRAIN|ok|token-set|living-room\n") == 0);
     assert(!strstr(g_reply, CANARY));                 /* the token never rides the reply line */
 
-    /* token-only: the absent name clears the stored name */
+    /* token-only: the absent name clears the stored name. Pre-seed the old name
+     * so the clear write is exercised: if the empty-name store_set were dropped,
+     * this seeded value would survive and the assertion would fail. */
     fake_reset();
+    snprintf(g_saved_name, sizeof g_saved_name, "%s", "living-room");
     assert(brain_cmd_handle("brain token " CANARY, fake_set, fake_out, NULL));
     assert(strcmp(g_reply, "BRAIN|ok|token-set\n") == 0);
-    assert(g_saved_name[0] == '\0');
+    assert(strcmp(g_saved_name, "") == 0);
 
     /* uppercase + spaced token through the command path normalizes before store */
     fake_reset();
