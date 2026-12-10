@@ -27,7 +27,8 @@ typedef struct {
     int64_t last_us;    /* timestamp of the last sent line, for the 1 s heartbeat */
 } ble_event_notice_state_t;
 
-/* 纯状态机：nt 为 notice_current() 的结果；返回 1 表示 buf 里有一条要发的行。
+/* 纯状态机：nt 为 notice_current() 的结果。返回写入字节数（不含 NUL）：
+ * > 0 = buf 里有一条要发的行；0 = 不发（cap 不足或状态未变，状态不推进）。
  * 规则：换 kind/fish/bit 立刻发；同一公告每 1_000_000 us 心跳一次；
  * nt 变 NULL 且之前是 up，发一次 nx；cap 不够时返回 0 且不推进状态。 */
 int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
