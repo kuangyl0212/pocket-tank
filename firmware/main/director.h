@@ -6,6 +6,16 @@
 #pragma once
 #include <stdint.h>
 #include "tank.h"
+
+/* Serial console line accumulator capacity (director.c `s_line`): array
+ * element count, content bytes + NUL. The longest legal provisioning line is
+ * the `brain token` command (BRAIN_CMD_LINE_MAX content bytes: prefix 12 +
+ * token 64 + space 1 + name 32 = 109; +NUL = 110); a `wifi set
+ * ssid=<32> pass=<63>` line is about the same. 160 holds either plus slack,
+ * and stays under the BLE console's 255-byte line bound (ble_line.c) so the
+ * two paths keep the same length headroom. The brain-token host gate pins the
+ * longest line against this value. */
+#define DIRECTOR_LINE_CAP 160
 void director_init(void);
 void director_early(void);       /* the top of app_main: the console + Improv answered through the boot (the installer page's 1.5 s) */
 void director_poll(tank_t *t);   /* once per frame, from the tank task; t = NULL in update mode (wifi / ota commands only) */

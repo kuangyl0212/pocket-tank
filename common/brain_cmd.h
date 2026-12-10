@@ -20,6 +20,13 @@
 #define POCKET_TANK_BRAIN_CMD_H
 
 #include <stdbool.h>
+#include "brain_token.h"
+
+/* Content bytes of the longest legal `brain token` line: the command prefix
+ * "brain token " (12) + BRAIN_TOKEN_LEN (64) + one separating space +
+ * BRAIN_NAME_LEN (32). The serial accumulator is sized past this with slack;
+ * the host gate asserts the longest line never overflows it. */
+#define BRAIN_CMD_LINE_MAX  (12 + BRAIN_TOKEN_LEN + 1 + BRAIN_NAME_LEN)
 
 /* One reply line. `ctx` is whatever the caller passed through. */
 typedef void (*brain_cmd_out_fn)(const char *line, void *ctx);

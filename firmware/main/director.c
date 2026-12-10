@@ -207,7 +207,9 @@ static int stage_of(const char *s) {
     return -1;
 }
 static bool s_ok;
-static char s_line[96];
+/* serial console line: DIRECTOR_LINE_CAP = longest legal command (the brain
+ * provisioning line, 109 content bytes + NUL) + slack; see director.h. */
+static char s_line[DIRECTOR_LINE_CAP];
 static int  s_len;
 
 static int find_fish(const tank_t *t, const char *s) {

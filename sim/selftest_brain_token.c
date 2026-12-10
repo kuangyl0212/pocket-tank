@@ -22,6 +22,7 @@
 
 #include "brain_token.h"
 #include "brain_cmd.h"
+#include "director.h"
 
 #define CANARY       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 #define CANARY_UPPER "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
@@ -109,6 +110,18 @@ int main(void) {
     g_store_fail = 1;
     assert(brain_cmd_handle("brain token " CANARY, fake_set, fake_out, NULL));
     assert(strcmp(g_reply, "BRAIN|err|nvs\n") == 0);
+
+    /* ---------- F2: the longest legal line must fit the serial accumulator.
+     * A 32-char valid name pads the line to BRAIN_CMD_LINE_MAX content bytes;
+     * director.c's s_line is DIRECTOR_LINE_CAP elements (content + NUL). */
+    {
+        char longest[BRAIN_CMD_LINE_MAX + 1];
+        const char pad[BRAIN_NAME_LEN + 1] =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";   /* 32 chars, valid name set */
+        snprintf(longest, sizeof longest, "brain token %s %s", CANARY, pad);
+        assert(strlen(longest) == BRAIN_CMD_LINE_MAX);
+        assert(BRAIN_CMD_LINE_MAX + 1 <= DIRECTOR_LINE_CAP);
+    }
 
     printf("brain-token-test: ok\n");
     return 0;
