@@ -16855,6 +16855,18 @@ void render_shop_leave(void) { g_shp_shut_clock = -1e9; g_shp_modal = -1; g_shp_
 #define TOAST_S 2.5f
 static int   g_toast_n;
 static double g_toast_until = -1;
+/* the pure painter behind the toast: APP and board share it; n <= 0 draws nothing. */
+void render_sd_toast_show(uint16_t *fb, int stride, int n) {
+    if (n <= 0) return;
+    ctx_t c = ctx_full(fb, stride, 1.0f);
+    char txt[16]; snprintf(txt, sizeof txt, "+%d", n);
+    const int W = 30 + text_w(txt, 2), H = 22, X = (TANK_W - W) / 2, Y = PAGE_BOWL ? 44 : 8;   /* (the bowl's top is a narrow cap: lower) */
+    for (int y = Y; y < Y + H; y++)
+        for (int x = X; x < X + W; x++) px_blend(&c, x, y, 0x04141a, 215);
+    rect_edge(&c, X, Y, W, H, MSP_TEAL);
+    blit_icon(&c, X + 5, Y + 3, &icon_shop_sand_dollar_16, 255);
+    draw_text(&c, X + 25, Y + 4, 2, 0xffffff, txt);
+}
 void render_sd_toast(const tank_t *t, uint16_t *fb, int stride) {
     int n = progression_sd_take_award();
     if (n > 0) {
@@ -16862,14 +16874,7 @@ void render_sd_toast(const tank_t *t, uint16_t *fb, int stride) {
         g_toast_until = t->clock + TOAST_S;
     }
     if (t->clock >= g_toast_until || t->clock < g_toast_until - TOAST_S - 1) return;   /* (a reset sends the clock back) */
-    ctx_t c = ctx_full(fb, stride, 1.0f);
-    char txt[16]; snprintf(txt, sizeof txt, "+%d", g_toast_n);
-    const int W = 30 + text_w(txt, 2), H = 22, X = (TANK_W - W) / 2, Y = PAGE_BOWL ? 44 : 8;   /* (the bowl's top is a narrow cap: lower) */
-    for (int y = Y; y < Y + H; y++)
-        for (int x = X; x < X + W; x++) px_blend(&c, x, y, 0x04141a, 215);
-    rect_edge(&c, X, Y, W, H, MSP_TEAL);
-    blit_icon(&c, X + 5, Y + 3, &icon_shop_sand_dollar_16, 255);
-    draw_text(&c, X + 25, Y + 4, 2, 0xffffff, txt);
+    render_sd_toast_show(fb, stride, g_toast_n);
 }
 
 /* ---- settings page (2026-09-15) ----
