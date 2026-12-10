@@ -2568,6 +2568,14 @@ static void tank_task(void *arg) {
                                || link_dev_page_up());             /* (0.4.2, audit TP-1b) link mode's page too: a notice was drawn over it and one
                                                                    tap on DONE closed both, the notice unread */
         { int cue = notice_take_cue(); if (cue >= 0) audio_port_play(cue, AUDIO_PITCH_ONE); }
+        {   /* 每帧把本轮累计的沙币奖励取出来：回填给 toast，同时推给 EVT。
+               先取再回填，板端 toast 的累计/过期语义不变。 */
+            int award = progression_sd_take_award();
+            if (award > 0) {
+                progression_sd_toast(award);
+                ble_bridge_event_sd(award);
+            }
+        }
         { static bool loop_on;                     /* the bubble loop rides the setup's placement page */
           bool loop = setup_active() && !setup_is_birth() && setup_page() == SETUP_PG_BUBBLES;
           if (loop != loop_on) { if (loop) audio_port_play(SND_BUBBLES_LOOP, AUDIO_PITCH_ONE); else audio_port_stop(SND_BUBBLES_LOOP); loop_on = loop; } }

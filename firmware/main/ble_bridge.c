@@ -19,12 +19,14 @@
 #include "ble_bridge.h"
 
 #include "audio_port.h"
+#include "ble_event.h"
 #include "ble_line.h"
 #include "ble_scene.h"
 #include "ble_stat.h"
 #include "ble_tank.h"
 #include "brightness.h"
 #include "director.h"
+#include "notice.h"
 #include "progression.h"
 #include "setup.h"
 #include "ui_state.h"
@@ -72,13 +74,19 @@ static const ble_uuid128_t tank_svc_uuid =
     BLE_UUID128_INIT(0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x0c, 0x00, 0x40, 0x6e);
 static const ble_uuid128_t tank_chr_uuid =
     BLE_UUID128_INIT(0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x0d, 0x00, 0x40, 0x6e);
+/* EVT (Task 2): event lines - sand-dollar awards and notice snapshots (6e40000e / 6e40000f) */
+static const ble_uuid128_t evt_svc_uuid =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x0e, 0x00, 0x40, 0x6e);
+static const ble_uuid128_t evt_chr_uuid =
+    BLE_UUID128_INIT(0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x0f, 0x00, 0x40, 0x6e);
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static int64_t  s_conn_start_us;   /* when the current link came up, for the "link down after <ms>" log */
-static bool s_out_notify, s_stat_notify, s_scene_notify, s_tank_notify;
-static uint16_t s_out_handle, s_stat_handle, s_scene_handle, s_tank_handle;
+static bool s_out_notify, s_stat_notify, s_scene_notify, s_tank_notify, s_evt_notify;
+static uint16_t s_out_handle, s_stat_handle, s_scene_handle, s_tank_handle, s_evt_handle;
+static ble_event_notice_state_t s_evt_notice;   /* EVT notice heartbeat state; cleared on (re)subscribe / disconnect / start */
 static char s_last_stat[192];
 static int s_frames;
 static int64_t s_stat_last;
@@ -182,6 +190,12 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
           { .uuid = &tank_chr_uuid.u, .access_cb = out_access,    /* notify-only: PTK1 snapshot chunks */
             .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_tank_handle },
           { 0 } } },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY,
+      .uuid = &evt_svc_uuid.u,
+      .characteristics = (struct ble_gatt_chr_def[]) {
+          { .uuid = &evt_chr_uuid.u, .access_cb = out_access,    /* notify-only: sd / nt / nx event lines */
+            .flags = BLE_GATT_CHR_F_NOTIFY, .val_handle = &s_evt_handle },
+          { 0 } } },
     { 0 },
 };
 
@@ -217,7 +231,8 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         /* a stale link's late disconnect must not wipe the live link's bookkeeping */
         if (dh == s_conn) {
             s_conn = BLE_HS_CONN_HANDLE_NONE;
-            s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = false;
+            s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = s_evt_notify = false;
+            memset(&s_evt_notice, 0, sizeof s_evt_notice);   /* a later subscriber gets a fresh notice snapshot */
         }
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);
         adv_start();                                               /* keep serving */
@@ -232,6 +247,10 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         if (event->subscribe.attr_handle == s_scene_handle) { s_scene_notify = event->subscribe.cur_notify != 0;
             s_scene_motion_last = s_scene_slow_last = 0; }          /* a fresh subscriber gets both frames at once */
         if (event->subscribe.attr_handle == s_tank_handle) s_tank_notify = event->subscribe.cur_notify != 0;
+        if (event->subscribe.attr_handle == s_evt_handle) {
+            s_evt_notify = event->subscribe.cur_notify != 0;
+            memset(&s_evt_notice, 0, sizeof s_evt_notice);   /* re-subscribe: the next poll sends one current notice frame */
+        }
         break;
     default:
         break;
@@ -380,6 +399,8 @@ void ble_bridge_start(void) {
     if (rc) { ESP_LOGW(TAG, "ble: gatts rc %d - companion off", rc); return; }
     s_orig_vprintf = esp_log_set_vprintf(tee_vprintf);             /* replies flow to the app from here on */
     s_stat_last = esp_timer_get_time();
+    s_evt_notify = false;
+    memset(&s_evt_notice, 0, sizeof s_evt_notice);
     nimble_port_freertos_init(host_task);
 }
 
@@ -453,4 +474,20 @@ void ble_bridge_poll(tank_t *t) {
         s_stat_last = now;
         notify_handle(s_stat_handle, s_last_stat, (int)strlen(s_last_stat));
     }
+
+    /* EVT (Task 2): notice snapshots - the step machine emits an up frame on
+       change, a 1 s heartbeat while up, and one gone frame; the rest is quiet. */
+    if (s_evt_notify) {
+        char line[96];
+        const int len = ble_event_notice_step(&s_evt_notice, notice_current(),
+                                              esp_timer_get_time(), line, (int)sizeof line);
+        if (len > 0) notify_handle(s_evt_handle, line, len);
+    }
+}
+
+void ble_bridge_event_sd(int n) {
+    if (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE || n <= 0) return;
+    char line[48];
+    const int len = ble_event_sd(line, (int)sizeof line, n);
+    if (len > 0) notify_handle(s_evt_handle, line, len);
 }

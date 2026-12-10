@@ -30,7 +30,7 @@ int ble_event_notice(char *buf, int cap, int kind, int fish, uint32_t bit, float
     }
     int wrote = snprintf(buf, (size_t)cap,
                          "{\"e\":\"nt\",\"k\":%d,\"f\":%d,\"b\":%u,\"l\":%.2f}\n",
-                         kind, fish, bit, l);
+                         kind, fish, (unsigned int)bit, l);
     if (wrote < 0 || wrote >= cap) { buf[0] = '\0'; return 0; }
     return wrote;
 }
