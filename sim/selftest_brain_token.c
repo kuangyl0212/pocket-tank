@@ -68,7 +68,7 @@ int main(void) {
 
     /* ---------- C. command happy path: token + name ---------- */
     fake_reset();
-    assert(brain_cmd_handle("brain token " CANARY " living-room", fake_set, fake_out, NULL));
+    assert(brain_cmd_handle("brain token " CANARY " living-room", fake_set, NULL, fake_out, NULL));
     assert(strcmp(g_saved_token, CANARY) == 0);
     assert(strcmp(g_saved_name, "living-room") == 0);
     assert(strcmp(g_reply, "BRAIN|ok|token-set|living-room\n") == 0);
@@ -79,36 +79,36 @@ int main(void) {
      * this seeded value would survive and the assertion would fail. */
     fake_reset();
     snprintf(g_saved_name, sizeof g_saved_name, "%s", "living-room");
-    assert(brain_cmd_handle("brain token " CANARY, fake_set, fake_out, NULL));
+    assert(brain_cmd_handle("brain token " CANARY, fake_set, NULL, fake_out, NULL));
     assert(strcmp(g_reply, "BRAIN|ok|token-set\n") == 0);
     assert(strcmp(g_saved_name, "") == 0);
 
     /* uppercase + spaced token through the command path normalizes before store */
     fake_reset();
-    assert(brain_cmd_handle("brain token  " CANARY_UPPER "  living-room", fake_set, fake_out, NULL));
+    assert(brain_cmd_handle("brain token  " CANARY_UPPER "  living-room", fake_set, NULL, fake_out, NULL));
     assert(strcmp(g_saved_token, CANARY) == 0);
     assert(strcmp(g_saved_name, "living-room") == 0);
     assert(strcmp(g_reply, "BRAIN|ok|token-set|living-room\n") == 0);
 
     /* ---------- D. reject paths: store stays untouched ---------- */
     fake_reset();
-    assert(brain_cmd_handle("brain token " CANARY " bad/name", fake_set, fake_out, NULL));
+    assert(brain_cmd_handle("brain token " CANARY " bad/name", fake_set, NULL, fake_out, NULL));
     assert(strcmp(g_reply, "BRAIN|err|bad-name\n") == 0);
     assert(g_saved_token[0] == '\0' && g_saved_name[0] == '\0');
 
     fake_reset();
-    assert(brain_cmd_handle("brain token abc", fake_set, fake_out, NULL));
+    assert(brain_cmd_handle("brain token abc", fake_set, NULL, fake_out, NULL));
     assert(strcmp(g_reply, "BRAIN|err|bad-token\n") == 0);
     assert(g_saved_token[0] == '\0' && g_saved_name[0] == '\0');
 
     fake_reset();
-    assert(!brain_cmd_handle("wifi status", fake_set, fake_out, NULL));
+    assert(!brain_cmd_handle("wifi status", fake_set, NULL, fake_out, NULL));
     assert(g_reply[0] == '\0');
 
     /* ---------- E. store callback refuses -> nvs ---------- */
     fake_reset();
     g_store_fail = 1;
-    assert(brain_cmd_handle("brain token " CANARY, fake_set, fake_out, NULL));
+    assert(brain_cmd_handle("brain token " CANARY, fake_set, NULL, fake_out, NULL));
     assert(strcmp(g_reply, "BRAIN|err|nvs\n") == 0);
 
     /* ---------- F2: the longest legal line must fit the serial accumulator.

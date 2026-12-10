@@ -12,7 +12,7 @@ static void say(brain_cmd_out_fn out, void *ctx, const char *line) {
 }
 
 bool brain_cmd_handle(const char *line, bool (*store_set)(const char *key, const char *value),
-                      brain_cmd_out_fn out, void *ctx) {
+                      brain_status_fn status_get, brain_cmd_out_fn out, void *ctx) {
     if (!line || !store_set) return false;
 
     const char *p = line;
@@ -20,6 +20,24 @@ bool brain_cmd_handle(const char *line, bool (*store_set)(const char *key, const
     if (strncmp(p, "brain", 5) != 0) return false;
     p += 5;
     while (*p == ' ') p++;
+
+    /* `brain status`: a pure snapshot reply; the board state is injected by the
+     * callback (NULL -> all-zero / -1 defaults). Checked before the token branch
+     * so `brain token ...` keeps its exact original behaviour. */
+    if (strncmp(p, "status", 6) == 0 && (p[6] == '\0' || p[6] == ' ')) {
+        brain_status_t st;
+        memset(&st, 0, sizeof st);
+        st.ms = -1; st.age_s = -1;
+        if (status_get) status_get(&st);
+        const char *goal = st.goal ? st.goal : "-";
+        char reply[128];
+        snprintf(reply, sizeof reply,
+                 "BRAIN|status|token=%u|ok=%u|fail=%u|http=%d|goal=%s|ms=%d|age=%d\n",
+                 st.have_token ? 1u : 0u, st.ok, st.fail, st.http, goal, st.ms, st.age_s);
+        say(out, ctx, reply);
+        return true;
+    }
+
     if (strncmp(p, "token", 5) != 0) return false;
     p += 5;
     if (*p != '\0' && *p != ' ') return false;      /* e.g. `braintokenx` */

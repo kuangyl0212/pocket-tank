@@ -48,6 +48,12 @@ static bool g_pending[N_FISH_SLOTS]; static int g_next;
 static uint8_t g_gen, g_req_gen, g_resp_gen;
 static int64_t g_ready_at_us; static bool g_ready_cache;
 static int64_t g_bad_last_us;
+/* outcome counters for the status line / `brain status`; all read and written
+ * under g_mx (no second lock). g_http 0 = never requested, -1 = transport
+ * failure; g_last_us -1 when no request has ended yet. */
+static unsigned g_ok, g_fail;
+static int g_http = 0, g_goal = -1, g_ms = -1;
+static int64_t g_last_us = -1;
 
 /* ---- reply parsing: two small helpers over the JSON line, no cJSON.
  * Robust to spaces and key order: strstr the quoted key, skip to ':', convert. */
@@ -101,6 +107,7 @@ static void worker(void *arg) {
             .disable_auto_redirect = false,
         };
         esp_http_client_handle_t c = esp_http_client_init(&cfg);
+        int status = 0;   /* 0: perform failed; a non-zero value is the HTTP code */
         if (c && have_token) {
             brain_cred_device_id(device_id);
             esp_http_client_set_header(c, "Content-Type", "text/plain");
@@ -110,16 +117,18 @@ static void worker(void *arg) {
                 esp_http_client_set_header(c, "X-Device-Name", device_name);
             esp_http_client_set_post_field(c, st, strlen(st));
             esp_err_t e = esp_http_client_perform(c);
-            int status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
+            status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
             if (status == 200) {
                 int off = 0, r;
                 while (off < (int)sizeof body - 1 &&
                        (r = esp_http_client_read(c, body + off, sizeof body - 1 - off)) > 0) off += r;
                 body[off] = 0;
-            } else if (status == 401) {
-                ESP_LOGW(TAG, "unauthorized; check the device token");
             }
             esp_http_client_cleanup(c);
+
+            /* non-200: throttled 60 s, no body / token / request line in the log. */
+            if (status != 200)
+                bad_reply_throttled(status == 401 ? "unauthorized: token rejected" : "http reply not 200");
 
             if (status == 200) {
                 int goal = field_int(body, "goal");
@@ -159,6 +168,14 @@ static void worker(void *arg) {
         xSemaphoreTake(g_mx, portMAX_DELAY);
         if (ok) { g_resp_goal = g; g_resp_fish = fish; g_resp_gen = gen; }
         g_busy = false;
+        if (!have_token) {
+            g_fail++;   /* no request issued: http/goal/ms/age keep the last values */
+        } else {
+            if (ok) { g_ok++; g_goal = (int)g.id; } else { g_fail++; }
+            g_http = status ? status : -1;
+            g_ms = (int)(dt / 1000);
+            g_last_us = t0 + dt;
+        }
         xSemaphoreGive(g_mx);
     }
 }
@@ -189,6 +206,17 @@ bool net_brain_ready(void) {
     g_ready_cache = have_ip && brain_cred_has();   /* no token: fall back before any request */
     g_ready_at_us = now;
     return g_ready_cache;
+}
+
+void net_brain_stats(net_brain_stats_t *out) {
+    if (!out) return;
+    out->ok = 0; out->fail = 0; out->http = 0; out->goal = -1; out->ms = -1; out->age_s = -1;
+    if (g_mx == NULL) return;   /* worker never started: the all-zero / -1 defaults stand */
+    xSemaphoreTake(g_mx, portMAX_DELAY);
+    out->ok = g_ok; out->fail = g_fail; out->http = g_http;
+    out->goal = g_goal; out->ms = g_ms;
+    out->age_s = g_last_us < 0 ? -1 : (int)((esp_timer_get_time() - g_last_us) / 1000000);
+    xSemaphoreGive(g_mx);
 }
 
 void net_brain_boot_join(void) {

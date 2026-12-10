@@ -15,4 +15,13 @@ bool   net_brain_init(void);        /* 建 worker；失败 false */
 bool   net_brain_ready(void);       /* worker 在 且 站点已拿到 IP（廉价，允许 ≤1s 缓存） */
 void   net_brain_boot_join(void);   /* 有保存凭据 -> net_port_connect_start；无凭据 no-op */
 goal_t net_brain_advisor(const tank_t *t, int fish_idx, bool request);  /* 与 advisor_fn 同签名 */
+
+/* Snapshot of the last /decide outcomes for the status line and `brain status`.
+ * Read under the existing g_mx; safe to call any time. When the worker never
+ * started: ok/fail 0, http 0, goal/ms/age_s -1.
+ *   http: 0 = never requested; -1 = transport failure; otherwise the HTTP code.
+ *   goal: last accepted goal id (GOAL_COUNT-1 .. 0), or -1 when none accepted.
+ *   ms:   last request elapsed in ms; age_s: seconds since the last request. */
+typedef struct { unsigned ok, fail; int http, goal, ms, age_s; } net_brain_stats_t;
+void net_brain_stats(net_brain_stats_t *out);
 #endif

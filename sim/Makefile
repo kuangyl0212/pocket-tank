@@ -482,6 +482,18 @@ brain-token-test:
 	$(CC) $(BRAIN_TOKEN_CFLAGS) $(BRAIN_TOKEN_SRCS) -o build/brain-token-test -lm
 	./build/brain-token-test
 
+# Task 2: the pure `brain status` reply (docs plan 2026-12-10-brain-status-app-status).
+# Plain gcc, no SDL: common/brain_token.c + common/brain_cmd.c beside the selftest.
+# The status line's fields are injected by a callback; the goal name is mapped by
+# the director, so this module stays host-testable with no net_brain/tank dependency.
+BRAIN_STATUS_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_STATUS_SRCS := selftest_brain_status.c ../common/brain_token.c ../common/brain_cmd.c
+
+brain-status-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_STATUS_CFLAGS) $(BRAIN_STATUS_SRCS) -o build/brain-status-test -lm
+	./build/brain-status-test
+
 # Task 13c: the board-direct chat (R22 wire). Plain gcc, no SDL: the platform-
 # independent net_llm.c core beside a fake seam; cJSON comes from the IDF tree
 # (in-tree, no new dependency). Gates, https/https-refusal, busy, the UTF-8
@@ -503,4 +515,4 @@ wifi-slim-check-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test wifi-slim-check-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test brain-status-test wifi-slim-check-test

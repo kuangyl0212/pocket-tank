@@ -45,6 +45,9 @@ bool net_port_set_manifest_url(const char *url);
 #include "wifi_console.h"
 #include "brain_cmd.h"
 #include "brain_cred.h"
+#if CONFIG_POCKET_TANK_WIFI
+#include "net_brain.h"
+#endif
 #include "net_llm.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -97,6 +100,22 @@ static bool brain_cred_store_cb(const char *key, const char *value) {
     if (!strcmp(key, "token")) return brain_cred_set(value);
     if (!strcmp(key, "name"))  return brain_cred_set_name(value);
     return false;
+}
+/* Task 2: fill the `brain status` snapshot from the board's own facts. The
+ * goal id maps to its name here (the only place this id->name translation
+ * lives); the parser itself never sees net_brain/tank. Non-WIFI builds report
+ * the empty defaults: no token, no request, goal `-`, ms/age -1. */
+static void brain_status_cb(brain_status_t *st) {
+    memset(st, 0, sizeof *st);
+    st->http = 0; st->ms = -1; st->age_s = -1;
+#if CONFIG_POCKET_TANK_WIFI
+    net_brain_stats_t s;
+    net_brain_stats(&s);
+    st->have_token = brain_cred_has();
+    st->ok = s.ok; st->fail = s.fail; st->http = s.http;
+    st->ms = s.ms; st->age_s = s.age_s;
+    st->goal = (s.goal >= 0 && s.goal < GOAL_COUNT) ? GOAL_NAMES[s.goal] : NULL;
+#endif
 }
 static void *pk_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }   /* (pkcheck's scratch frame) */
 static void pk_free(void *p) { heap_caps_free(p); }
@@ -367,7 +386,7 @@ static void rp_pin(tank_t *t) {
     }
 }
 static void run(tank_t *t, char *line) {
-    if (brain_cmd_handle(line, brain_cred_store_cb, director_wifi_out, NULL)) return;   /* Task 5: per-device brain token/name provisioning */
+    if (brain_cmd_handle(line, brain_cred_store_cb, brain_status_cb, director_wifi_out, NULL)) return;   /* Task 5: token/name provisioning; Task 2: `brain status` snapshot */
     if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
     if (net_llm_handle(line, director_wifi_out, NULL)) return;         /* Task 13c: board-direct chat (llm url/key/model/show, chat <text>) */
     if (!strncmp(line, "wifi forget", 11) && (!line[11] || line[11] == ' ')) {

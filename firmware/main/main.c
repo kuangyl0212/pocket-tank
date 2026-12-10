@@ -3095,6 +3095,11 @@ static void tank_task(void *arg) {
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024,
                      battery_pct(), battery_port_vbat_mv(), display_port_brightness());
+#if CONFIG_POCKET_TANK_WIFI
+            { net_brain_stats_t bs; net_brain_stats(&bs);
+              ESP_LOGI(TAG, "brain: ok %u fail %u http %d last %s %d ms age %d s", bs.ok, bs.fail, bs.http,
+                       (bs.goal >= 0 && bs.goal < GOAL_COUNT) ? GOAL_NAMES[bs.goal] : "-", bs.ms, bs.age_s); }
+#endif
             { bb_state_t bs; bb_fill(&bs, false, bb_fps); blackbox_tick(now, &bs); }   /* THE BLACK BOX: the 5-min heartbeat and the edges (0.4.3) */
 #ifdef TANK_WATCH
             if (!image_pending_verify() && display_port_board_back() && blackbox_late_restart_take()) {   /* the watch's image ran with no panel, and the watch answers now */
