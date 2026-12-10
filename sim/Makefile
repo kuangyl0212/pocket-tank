@@ -469,6 +469,19 @@ wifi-console-test:
 	$(CC) $(WIFI_CONSOLE_CFLAGS) $(WIFI_CONSOLE_SRCS) -o build/wifi-console-test -lm
 	./build/wifi-console-test
 
+# Task 3: the per-device brain token / optional device name pure parser
+# (docs plan 2026-12-10-per-device-brain-token). Plain gcc, no SDL, no ESP-IDF:
+# common/brain_token.c + common/brain_cmd.c beside the selftest. Token/name
+# validation, the exact BRAIN| reply lines and the untouched-store reject paths
+# are pinned here.
+BRAIN_TOKEN_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_TOKEN_SRCS := selftest_brain_token.c ../common/brain_token.c ../common/brain_cmd.c
+
+brain-token-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_TOKEN_CFLAGS) $(BRAIN_TOKEN_SRCS) -o build/brain-token-test -lm
+	./build/brain-token-test
+
 # Task 13c: the board-direct chat (R22 wire). Plain gcc, no SDL: the platform-
 # independent net_llm.c core beside a fake seam; cJSON comes from the IDF tree
 # (in-tree, no new dependency). Gates, https/https-refusal, busy, the UTF-8
@@ -484,4 +497,4 @@ net-llm-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test
