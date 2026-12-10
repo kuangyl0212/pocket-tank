@@ -1,0 +1,36 @@
+/* ble_event.h — compact BLE event lines for the companion app (Task 1).
+ * Pure C formatter plus a notice heartbeat state machine, no IDF deps;
+ * host-tested by firmware/host_test/ble_event_host.c.
+ *
+ * Lines are one JSON object per '\n'-terminated string: sd (the sand-dollar
+ * feed), nt (a notice up/heartbeat), nx (the current notice is gone). The
+ * wire keys are the Android app's parse contract.
+ */
+#ifndef BLE_EVENT_H
+#define BLE_EVENT_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "notice.h"
+
+/* 返回写入字节数（不含 NUL），cap 不够返回 0 且 buf[0] = 0 */
+int ble_event_sd(char *buf, int cap, int n);
+int ble_event_notice(char *buf, int cap, int kind, int fish, uint32_t bit, float left_s);
+int ble_event_notice_gone(char *buf, int cap);
+
+typedef struct {
+    bool up;            /* a notice was up on the last step */
+    bool has_sent;      /* the current up notice has been sent at least once */
+    int kind;
+    int fish;
+    uint32_t bit;
+    int64_t last_us;    /* timestamp of the last sent line, for the 1 s heartbeat */
+} ble_event_notice_state_t;
+
+/* 纯状态机：nt 为 notice_current() 的结果；返回 1 表示 buf 里有一条要发的行。
+ * 规则：换 kind/fish/bit 立刻发；同一公告每 1_000_000 us 心跳一次；
+ * nt 变 NULL 且之前是 up，发一次 nx；cap 不够时返回 0 且不推进状态。 */
+int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
+                          int64_t now_us, char *buf, int cap);
+
+#endif

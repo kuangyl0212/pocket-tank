@@ -423,6 +423,13 @@ snapshot-test:
 	$(CC) $(SNAPSHOT_CFLAGS) $(SNAPSHOT_SRCS) -o build/snapshot-test -lm
 	./build/snapshot-test
 
+# Task 1: the compact BLE event lines (sd/nt/nx) and the notice heartbeat state
+# machine. Plain gcc, no SDL: firmware/main/ble_event.c beside its host test.
+ble-event-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -DTANK_240SQ=1 -I../common -I../firmware/main ../firmware/host_test/ble_event_host.c ../firmware/main/ble_event.c -o build/ble-event-test
+	./build/ble-event-test
+
 # Task 5: the board-page companion-UI policy, built and run twice - flag on
 # (CONFIG_POCKET_TANK_COMPANION_UI=1: the panel shows the tank only) and off
 # (the board keeps drawing its own pages). Plain gcc, no SDL.
@@ -484,4 +491,4 @@ net-llm-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-event-test companion-ui-test ui-state-test wifi-console-test net-llm-test
