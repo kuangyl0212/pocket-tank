@@ -16,6 +16,7 @@
 #include "update.h"
 #include "advisor_core.h"
 #include "brain_cred.h"
+#include "brain_reply.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -55,31 +56,35 @@ static unsigned g_ok, g_fail;
 static int g_http = 0, g_goal = -1, g_ms = -1;
 static int64_t g_last_us = -1;
 
-/* ---- reply parsing: two small helpers over the JSON line, no cJSON.
- * Robust to spaces and key order: strstr the quoted key, skip to ':', convert. */
-static int field_int(const char *body, const char *key) {
-    char pat[24]; snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(body, pat);
-    if (!p) return -1;
-    p = strchr(p, ':');
-    if (!p) return -1;
-    return atoi(p + 1);
+/* reply body collected by the HTTP event handler. Only one request is in
+ * flight at a time, so the worker-local context is safe to pass as
+ * user_data. The http client reads and delivers the body in ON_DATA chunks
+ * during perform(); reading again afterwards returns 0 (complete), so the
+ * buffer is filled here and parsed once after perform. */
+struct brain_body { char *buf; size_t cap; size_t len; };
+
+static esp_err_t brain_http_event(esp_http_client_event_t *evt) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->user_data) {
+        struct brain_body *b = evt->user_data;
+        size_t space = b->cap > 0 ? b->cap - 1 - b->len : 0;
+        size_t n = evt->data_len < (int)space ? (size_t)evt->data_len : space;
+        if (n > 0) {
+            memcpy(b->buf + b->len, evt->data, n);
+            b->len += n;
+            b->buf[b->len] = '\0';
+        }
+    }
+    return ESP_OK;
 }
 
-static float field_float(const char *body, const char *key) {
-    char pat[24]; snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(body, pat);
-    if (!p) return -1.0f;
-    p = strchr(p, ':');
-    if (!p) return -1.0f;
-    return (float)atof(p + 1);
-}
-
-static void bad_reply_throttled(const char *why) {
+static void bad_reply_throttled(const char *why, const char *body) {
     int64_t now = esp_timer_get_time();
     if (now - g_bad_last_us < BAD_REPLY_GAP_US) return;
     g_bad_last_us = now;
-    ESP_LOGW(TAG, "cloud brain reply %s; keeping the last goal", why);
+    /* the reply body carries no state or token; the first 96 bytes keep the
+     * refusal diagnosable without dumping the whole reply. */
+    ESP_LOGW(TAG, "cloud brain reply %s; body %.96s; keeping the last goal",
+             why, body ? body : "");
 }
 
 static void worker(void *arg) {
@@ -95,6 +100,7 @@ static void worker(void *arg) {
         goal_t g = { .id = GOAL_COUNT, .urgency = 0, .confidence = 1.0f, .runner_up = GOAL_COUNT };
         bool ok = false;
         char body[BRAIN_BODY_CAP]; body[0] = 0;
+        struct brain_body body_ctx = { .buf = body, .cap = sizeof body, .len = 0 };
         char token[BRAIN_TOKEN_LEN + 1] = {0};
         char device_id[13] = {0};
         char device_name[BRAIN_NAME_LEN + 1] = {0};
@@ -105,6 +111,8 @@ static void worker(void *arg) {
             .method = HTTP_METHOD_POST,
             .timeout_ms = BRAIN_TIMEOUT_MS,
             .disable_auto_redirect = false,
+            .event_handler = brain_http_event,
+            .user_data = &body_ctx,
         };
         esp_http_client_handle_t c = esp_http_client_init(&cfg);
         int status = 0;   /* 0: perform failed; a non-zero value is the HTTP code */
@@ -118,42 +126,27 @@ static void worker(void *arg) {
             esp_http_client_set_post_field(c, st, strlen(st));
             esp_err_t e = esp_http_client_perform(c);
             status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
-            if (status == 200) {
-                int off = 0, r;
-                while (off < (int)sizeof body - 1 &&
-                       (r = esp_http_client_read(c, body + off, sizeof body - 1 - off)) > 0) off += r;
-                body[off] = 0;
-            }
+            /* body filled by brain_http_event's ON_DATA chunks; perform leaves
+             * the stream complete, so no post-perform read loop is needed. */
             esp_http_client_cleanup(c);
 
             /* non-200: throttled 60 s, no body / token / request line in the log. */
             if (status != 200)
-                bad_reply_throttled(status == 401 ? "unauthorized: token rejected" : "http reply not 200");
+                bad_reply_throttled(status == 401 ? "unauthorized: token rejected" : "http reply not 200", "");
 
             if (status == 200) {
-                int goal = field_int(body, "goal");
-                float urg = field_float(body, "urgency");
-                float conf = field_float(body, "confidence");
-                int runner_up = field_int(body, "runner_up");
-                if (goal < 0 || goal >= GOAL_COUNT) {
-                    bad_reply_throttled("goal out of range");
-                } else if (!isfinite(urg) || urg < 0.0f || urg > 9.0f) {
-                    bad_reply_throttled("urgency out of range");
-                } else if (!isfinite(conf) || conf < 0.0f || conf > 1.0f) {
-                    bad_reply_throttled("confidence out of range");
-                } else if (runner_up < 0 || runner_up > GOAL_COUNT) {
-                    bad_reply_throttled("runner_up out of range");
-                } else {
-                    g.id = (goal_id_t)goal;
-                    g.urgency = urg;
-                    g.confidence = conf;
-                    g.runner_up = (goal_id_t)runner_up;
+                const char *reason = NULL;
+                goal_t parsed = { .id = GOAL_COUNT, .urgency = 0, .confidence = 1.0f, .runner_up = GOAL_COUNT };
+                if (brain_reply_parse(body, &parsed, &reason)) {
+                    g = parsed;
                     ok = true;
+                } else {
+                    bad_reply_throttled(reason ? reason : "reply refused", body);
                 }
             }
         } else if (c) {
             esp_http_client_cleanup(c);
-            bad_reply_throttled("no device token");   /* no stored token: no request, keep the last goal */
+            bad_reply_throttled("no device token", "");   /* no stored token: no request, keep the last goal */
         }
         memset(token, 0, sizeof token);
         memset(device_id, 0, sizeof device_id);

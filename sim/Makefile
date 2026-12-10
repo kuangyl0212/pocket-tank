@@ -494,6 +494,16 @@ brain-status-test:
 	$(CC) $(BRAIN_STATUS_CFLAGS) $(BRAIN_STATUS_SRCS) -o build/brain-status-test -lm
 	./build/brain-status-test
 
+# Fix round: the pure cloud /decide reply parser (empty body, field ranges,
+# missing keys). Plain gcc, no SDL, no ESP-IDF.
+BRAIN_REPLY_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_REPLY_SRCS := selftest_brain_reply.c ../common/brain_reply.c
+
+brain-reply-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_REPLY_CFLAGS) $(BRAIN_REPLY_SRCS) -o build/brain-reply-test -lm
+	./build/brain-reply-test
+
 # Task 13c: the board-direct chat (R22 wire). Plain gcc, no SDL: the platform-
 # independent net_llm.c core beside a fake seam; cJSON comes from the IDF tree
 # (in-tree, no new dependency). Gates, https/https-refusal, busy, the UTF-8
@@ -515,4 +525,4 @@ wifi-slim-check-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test brain-status-test wifi-slim-check-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test companion-ui-test ui-state-test wifi-console-test net-llm-test brain-token-test brain-status-test brain-reply-test wifi-slim-check-test
