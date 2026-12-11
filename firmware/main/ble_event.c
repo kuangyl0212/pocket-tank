@@ -42,6 +42,26 @@ int ble_event_notice_gone(char *buf, int cap) {
     return wrote;
 }
 
+int ble_event_sound(char *buf, int cap, const char *name, int pitch, int gain, bool stop) {
+    if (buf == NULL || cap <= 0) return 0;
+    int nl = 0;
+    if (name != NULL) while (name[nl] != '\0') nl++;
+    if (nl < 1 || nl > 24) { buf[0] = '\0'; return 0; }
+    for (int i = 0; i < nl; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) { buf[0] = '\0'; return 0; }
+    }
+    int wrote;
+    if (stop) wrote = snprintf(buf, (size_t)cap, "{\"e\":\"snd\",\"n\":\"%s\",\"stop\":1}\n", name);
+    else {
+        if (pitch <= 0) pitch = 256;
+        if (gain < 0) gain = 256;
+        wrote = snprintf(buf, (size_t)cap, "{\"e\":\"snd\",\"n\":\"%s\",\"p\":%d,\"g\":%d}\n", name, pitch, gain);
+    }
+    if (wrote < 0 || wrote >= cap) { buf[0] = '\0'; return 0; }
+    return wrote;
+}
+
 int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
                           int64_t now_us, char *buf, int cap) {
     if (st == NULL) return 0;

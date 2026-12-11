@@ -19,6 +19,7 @@
 #include "ble_bridge.h"
 
 #include "audio_port.h"
+#include "sounds.h"
 #include "ble_event.h"
 #include "ble_line.h"
 #include "ble_scene.h"
@@ -94,6 +95,8 @@ static int64_t s_scene_motion_last, s_scene_slow_last;
 static uint8_t s_motion_buf[4 + N_FISH_MAX * SCENE_FISH_REC + MAX_FOOD * SCENE_PELLET_REC];
 static uint8_t s_slow_buf[SCENE_SLOW_HEAD + N_FISH_MAX * SCENE_FISH_LOOK_REC + 11];
 static bool s_out_dropped;   /* the reply queue overflowed since the last poll */
+
+static void ble_bridge_sound_cb(int cue, int pitch_q8, bool start);   /* cue observer (defined below) */
 
 /* ---- the reply queue (tee pushes from any task; poll drains on the tank task) ---- */
 static char s_q[BLE_BRIDGE_SLOTS][BLE_BRIDGE_CAP];
@@ -402,6 +405,9 @@ void ble_bridge_start(void) {
     s_evt_notify = false;
     memset(&s_evt_notice, 0, sizeof s_evt_notice);
     nimble_port_freertos_init(host_task);
+#if CONFIG_POCKET_TANK_COMPANION_SOUND
+    audio_port_set_cue_cb(ble_bridge_sound_cb);
+#endif
 }
 
 void ble_bridge_poll(tank_t *t) {
@@ -489,5 +495,19 @@ void ble_bridge_event_sd(int n) {
     if (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE || n <= 0) return;
     char line[48];
     const int len = ble_event_sd(line, (int)sizeof line, n);
+    if (len > 0) notify_handle(s_evt_handle, line, len);
+}
+
+static void ble_bridge_sound_cb(int cue, int pitch_q8, bool start) {
+    ble_bridge_event_sound(cue, pitch_q8, start);
+}
+
+void ble_bridge_event_sound(int cue, int pitch_q8, bool start) {
+    if (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (cue < 0 || cue >= SND_COUNT) return;
+    if (SND_CUES[cue].n_var == 0) return;              /* deferred: 板端本来就静音 */
+    char line[96];
+    const int len = ble_event_sound(line, (int)sizeof line, SND_CUES[cue].name,
+                                    pitch_q8, (int)SND_CUES[cue].gain_q8, !start);
     if (len > 0) notify_handle(s_evt_handle, line, len);
 }
