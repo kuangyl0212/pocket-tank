@@ -343,6 +343,59 @@ static int selftest_name_utf8(void) {
     return fails - start;
 }
 
+/* Companion App gesture verb contract (Task F2 regression).
+ *
+ * The phone's tank view streams the raw finger as four NUS lines:
+ *   `ui press <x> <y>`, `ui drag <x> <y>`, `ui release <x> <y>`,
+ *   `ui tap <x> <y>` (panel integers 0..239). The board must treat each as a
+ *   touch on the live tank - never answer `bad_cmd` - and press / drag /
+ *   release must land on the touch port as a down / move / lift sequence.
+ * Coordinate clamping stays on the App side: an out-of-range coordinate is a
+ *   `bad_arg` here, not a silently clamped tap. */
+static int selftest_companion_gestures(void) {
+    int start = fails;
+    fresh_tank();
+    char resp[MAX_RESP];
+    int page, err;
+
+    /* (a) the four lines the App really sends are recognized as touch verbs,
+     * not rejected as an unknown command. */
+    const char *verbs[][2] = {
+        {"press 120 120",   "press"},
+        {"drag 121 140",    "drag"},
+        {"release 121 150", "release"},
+        {"tap 120 120",     "tap"},
+    };
+    for (size_t k = 0; k < sizeof verbs / sizeof verbs[0]; k++) {
+        int rc = ui_state_dispatch(&T, verbs[k][0], resp, sizeof resp, &page, &err);
+        CHECK(rc != UI_ERR_BAD_CMD && err != UI_ERR_BAD_CMD,
+              "gesture verb accepted (not bad_cmd)");
+        CHECK(page == UI_PAGE_TANK, "gesture verb targets the tank page");
+    }
+
+    /* (b) the press / drag / release stroke reaches the engine in order:
+     * press marks the finger down, drag keeps the stroke on the glass, the
+     * lift leaves no stuck hold or drag. */
+    fresh_tank();
+    int rc = ui_state_dispatch(&T, "press 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "press 120,120 accepted");
+    CHECK(T.press_known, "press fed tank_touch_press: press_known set");
+    rc = ui_state_dispatch(&T, "drag 121 140", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "drag 121,140 accepted");
+    CHECK(T.drag_active, "drag fed tank_touch_drag: drag_active set");
+    rc = ui_state_dispatch(&T, "release 121 150", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "release 121,150 accepted");
+    tank_tick(&T, 1.0f / 30.0f, advisor_rules);
+    CHECK(!T.hold_active && !T.drag_active, "lift leaves no stuck press");
+
+    /* (c) out-of-range coordinates stay bad_arg: clamping is the App's job. */
+    rc = ui_state_dispatch(&T, "tap 240 0", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tap x=240: bad_arg");
+    rc = ui_state_dispatch(&T, "tap -1 0", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tap x=-1: bad_arg");
+    return fails - start;
+}
+
 /* Item 1: a tap from the phone (`ui touch <x> <y>`) reaches the live tank.
  * Panel 0..239 -> square world via pt_panel_to_world; one press held a single
  * frame, then released; bad coordinates are bad_arg. */
@@ -597,6 +650,7 @@ int selftest_ui_state(void) {
     fails += selftest_extra();
     fails += selftest_name_utf8();
     fails += selftest_touch();
+    fails += selftest_companion_gestures();
     fails += selftest_touch_verbs();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);

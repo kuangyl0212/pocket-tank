@@ -8,3 +8,4 @@
 void ble_bridge_start(void);        /* NimBLE up + advertising "PocketReef"; installs the log tee */
 void ble_bridge_poll(tank_t *t);    /* once per frame, tank task: BLE lines -> director_command, replies -> notify, 1 Hz stat */
 void ble_bridge_event_sd(int n);   /* EVT: sand-dollar award line; no-op when unsubscribed or disconnected */
+void ble_bridge_event_sound(int cue, int pitch_q8, bool start);  /* EVT: cue mirror snd line; no-op when unsubscribed / disconnected / deferred */

@@ -13,6 +13,8 @@ static char got[128];
 static int fails;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n  got: \"%s\"\n", (msg), got); fails++; } } while (0)
 
+static void test_sound(int *fails);
+
 int main(void) {
     /* sd */
     ble_event_sd(got, sizeof got, 1);
@@ -74,7 +76,40 @@ int main(void) {
     CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, 1800000, got, sizeof got) > 0,
           "ui heartbeat at 1 s");
 
+    test_sound(&fails);
+
     if (fails) { printf("ble_event_host FAIL (%d)\n", fails); return 1; }
     printf("ble_event_host PASS\n");
     return 0;
+}
+
+/* snd cue mirror lines (Task F1): pure formatter, no IDF deps. */
+static void test_sound(int *fails) {
+    char b[96];
+    /* 原调 feed，gain 128 */
+    int n = ble_event_sound(b, sizeof b, "feed", 256, 128, false);
+    CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"feed\",\"p\":256,\"g\":128}\n") == 0, "feed line");
+    CHECK(n == (int)strlen(b), "feed line length");
+    /* 变调 eat */
+    n = ble_event_sound(b, sizeof b, "eat", 320, 51, false);
+    CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"eat\",\"p\":320,\"g\":51}\n") == 0, "eat line");
+    /* stop 行不带 p/g */
+    n = ble_event_sound(b, sizeof b, "bubbles_loop", 0, 0, true);
+    CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"bubbles_loop\",\"stop\":1}\n") == 0, "stop line");
+    /* pitch <= 0 回落 256；gain < 0 回落 256；gain == 0 原样写 */
+    n = ble_event_sound(b, sizeof b, "plop", 0, -1, false);
+    CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"plop\",\"p\":256,\"g\":256}\n") == 0, "plop fallback line");
+    /* gain == 0 不回落，原样写出 g:0 */
+    n = ble_event_sound(b, sizeof b, "feed", 256, 0, false);
+    CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"feed\",\"p\":256,\"g\":0}\n") == 0, "zero-gain line");
+    /* cap 不够：返回 0 且 buf[0] == 0 */
+    b[0] = 'x';
+    n = ble_event_sound(b, 20, "bubbles_loop", 256, 81, false);
+    CHECK(n == 0 && b[0] == '\0', "cap too small");
+    /* 非法/空名字：返回 0 */
+    CHECK(ble_event_sound(b, sizeof b, "", 256, 256, false) == 0, "empty name");
+    CHECK(ble_event_sound(b, sizeof b, "Eat", 256, 256, false) == 0, "upper name");
+    CHECK(ble_event_sound(b, sizeof b, "eat now", 256, 256, false) == 0, "space name");
+    CHECK(ble_event_sound(b, sizeof b, "abcdefghijklmnopqrstuvwxy", 256, 256, false) == 0, "25-char name");
+    CHECK(ble_event_sound(NULL, 96, "feed", 256, 128, false) == 0, "null buf");
 }

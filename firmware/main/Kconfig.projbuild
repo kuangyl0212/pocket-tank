@@ -149,6 +149,14 @@ menu "pocket-tank"
         default n
         help
             Enable for the real board (docs/AUDIO.md). Off = stub audio port: cues compile, nothing plays.
+    config POCKET_TANK_COMPANION_SOUND
+        bool "Companion sound: mirror cues to the App"
+        default y if POCKET_TANK_COMPANION_UI && !POCKET_TANK_AUDIO_ES8311
+        default n
+        help
+            Every cue the board decides to play is also sent to the App as a
+            one-line `snd` EVT event; the App plays the same cue from its own
+            bundled WAV. Silence when the board owns a speaker.
     config POCKET_TANK_NO_PIE
         bool "Disable the PIE SIMD inference kernel (scalar dot products)"
         default n

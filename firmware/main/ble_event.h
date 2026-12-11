@@ -17,6 +17,10 @@
 int ble_event_sd(char *buf, int cap, int n);
 int ble_event_notice(char *buf, int cap, int kind, int fish, uint32_t bit, float left_s);
 int ble_event_notice_gone(char *buf, int cap);
+/* snd cue mirror line: `name` must match [a-z0-9_]{1,24}; pitch <= 0 / gain < 0
+ * fall back to 256; stop 行只带 `"stop":1`。返回写入字节数（不含 NUL），
+ * cap 不够或名字非法返回 0 且 buf[0] = 0。 */
+int ble_event_sound(char *buf, int cap, const char *name, int pitch, int gain, bool stop);
 
 typedef struct {
     bool up;            /* a notice was up on the last step */
