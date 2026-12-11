@@ -94,6 +94,13 @@ int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y);
 bool ui_port_set_tool(tank_t *t, int tool);
 /* the card currently open (-1 none), for the evt ui state line. */
 int  ui_port_selected_card(void);
+/* drop the remote finger and every core-held state: called on link disconnect,
+ * power-on and a new session so a finger held at drop does not feed the engine
+ * after reconnect. */
+void ui_port_remote_reset(void);
+/* the action code from the most recent press/drag/release/tap/knock, consumed
+ * on read (returns TOUCH_UI_NONE once taken). */
+int  ui_port_take_action(void);
 
 /* `which` token in the reply framing: setup | shop | settings | card | tank. */
 const char *ui_page_name(int which);

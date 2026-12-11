@@ -26,6 +26,7 @@
 /* what a tap did (TOUCH_UI_NONE = nothing acted) */
 enum {
     TOUCH_UI_NONE = 0,
+    TOUCH_UI_SPENT,             /* the press was eaten by the opening-tap W window: no action acted */
     TOUCH_UI_CARD_OPEN,          /* a fish / visitor / critter card opened */
     TOUCH_UI_CARD_CLOSE,         /* a card was dismissed (tapped again, or empty glass) */
     TOUCH_UI_FEED,               /* a surface tap dropped pellets */
@@ -75,6 +76,10 @@ typedef struct {
 } touch_ui_t;
 
 void touch_ui_init(touch_ui_t *u);
+/* drop every core state: open card, finger, press stamps, snapshot and the
+ * milestones intent. Called on link disconnect / power-on / a new session so a
+ * finger held when the link dropped does not keep feeding the engine on reconnect. */
+void touch_ui_reset(touch_ui_t *u);
 /* set the core clock from seconds. CALL ORDER (per frame, before any press /
  * tap): touch_ui_clock first, then begin / move / tap / end. The clock must be
  * monotonic; a reset to the past spends no W-window press and degrades the 10 s
@@ -100,6 +105,8 @@ int  touch_ui_tick(touch_ui_t *u, tank_t *t, double now_s);
 int  touch_ui_selected(const touch_ui_t *u);
 /* a card body / NAME tapped: the App should open milestones (cleared by the port) */
 bool touch_ui_milestones_wanted(const touch_ui_t *u);
+/* last tool picked up from the toolbar (TOOL_*), TOOL_HAND bare */
+int  touch_ui_last_tool(const touch_ui_t *u);
 
 /* ---- synthetic finger (the phone's press / drag / release verbs) ---- */
 

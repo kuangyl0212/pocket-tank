@@ -1482,3 +1482,7 @@ bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) { (void)t; (void)p
 int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return TOUCH_UI_NONE; }
 bool ui_port_set_tool(tank_t *t, int tool) { tank_set_tool(t, tool); return true; }
 int  ui_port_selected_card(void) { return touch_port_selected(); }
+/* the FT3168 chip drives its own press state; the remote-finger reset and action
+ * accessor are SuperMini/sim-only seams, kept here as no-ops to satisfy the link. */
+void ui_port_remote_reset(void) {}
+int  ui_port_take_action(void) { return TOUCH_UI_NONE; }

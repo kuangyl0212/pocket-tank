@@ -76,13 +76,24 @@ never reaches the water.
 
 `ui card <x> <y>` routes the point to the card-button chain only. Reply:
 
-- hit:   `{"hit":1,"act":<code>}` — `code` is one of the `TOUCH_UI_*` action
-  codes in `common/touch_ui.h`
-- miss:  `{"hit":0,"r":"no_hit"}`
+- hit:   `{"hit":1,"act":<code>,"btn":"<name>"}` — `code` is one of the
+  `TOUCH_UI_*` action codes in `common/touch_ui.h`; `btn` is the stable button
+  symbol (`give` `tool` `next` `nav` `shelve` `name` `collect` `card` `coin`),
+  omitted when the action carries no button identity
+- spent: `{"hit":0,"r":"spent"}` — the press was eaten by the 0.2 s opening-tap
+  double-tap guard (DEPORT / SHELVE / NAME)
+- miss:  `{"hit":0,"r":"no_hit"}` — nothing answered
+
+The finger verbs (`release` / `tap` / `knock`) reply `{"act":<code>}`, where
+`code` is the resulting `TOUCH_UI_*` action (`0` = nothing acted). `press` /
+`drag` are state verbs and reply with no action.
 
 This operand count disambiguates from the snapshot query: `ui card <slot>`
 (one integer) returns the fish-card snapshot; `ui card <x> <y>` (two integers)
 runs the button verb.
+
+A second `ui press` while a finger is already down **replaces** the held press:
+the coordinates, snapshot and press stamp reset; it does not stack two fingers.
 
 ## EVT: live ui state line
 
@@ -98,11 +109,22 @@ unchanged; it is quiet otherwise:
 | Field   | Meaning                                                        |
 |---------|----------------------------------------------------------------|
 | `sel`   | open card: fish slot, visitor id, `RENDER_CARD_*`; `-1` none   |
-| `tool`  | tool in hand: `0` hand, `1` sponge, `2` scissors               |
+| `tool`  | tool in hand: `0` hand, `1` sponge, `2` scissors, `3` breed (see note) |
 | `modal` | current popup id, or `""`; only the GIVE modal maps to `"give"` today |
 | `pill`  | battery pill up                                                |
 | `lock`  | touch lock engaged                                             |
 | `night` | night mode on                                                  |
+
+`tool=3` (`TOOL_BREED`) is the pairing tool: it is not reachable through any
+remote verb (`ui tool breed` is `bad_arg`), but the engine can hold it while a
+board-side pairing flow runs. The EVT line mirrors the engine enum transparently
+rather than normalizing it; the App should treat an unknown tool value as
+"other tool" and must not assume 0..2.
+
+**Known gap (not this round):** a tap on a fish card's body or a critter's NAME
+sets an internal milestones intent, but it is **not** carried up to the App —
+neither an EVT field nor a verb reply. The milestones page itself is out of
+scope for the tank main screen this round; the intent bit is cleared on reset.
 
 ### `set` keys and values
 

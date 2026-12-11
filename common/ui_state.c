@@ -73,6 +73,23 @@ static void jb_str(jb_t *b, const char *v) {
 
 /* 0..10 drive -> rounded int (drives are floats in the reflex layer) */
 static int r9(float v) { if (v < 0) v = 0; if (v > 10) v = 10; return (int)(v + 0.5f); }
+
+/* stable button symbol for a TOUCH_UI_* action code; "" when the action carries
+ * no button identity. The App matches on this rather than the numeric code. */
+static const char *btn_name(int act) {
+    switch (act) {
+    case TOUCH_UI_GIVE_MODAL: return "give";
+    case TOUCH_UI_TOOL:       return "tool";
+    case TOUCH_UI_NEXT:       return "next";
+    case TOUCH_UI_NAV:        return "nav";
+    case TOUCH_UI_SHELVE:     return "shelve";
+    case TOUCH_UI_NAME:       return "name";
+    case TOUCH_UI_COLLECT:    return "collect";
+    case TOUCH_UI_CARD_OPEN:  return "card";
+    case TOUCH_UI_COIN:       return "coin";
+    default:                  return "";
+    }
+}
 /* 0..1 personality -> rounded 0..10 */
 static int r10(float v) { if (v < 0) v = 0; if (v > 1) v = 1; return (int)(v * 10.0f + 0.5f); }
 
@@ -407,8 +424,13 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         if (parse_panel_xy(arg, &a, &b)) {           /* `ui card <x> <y>`: card buttons only */
             int act = ui_port_panel_card(t, (int)a, (int)b);
             jb_t jb; jb_init(&jb, out, cap);
-            if (act == TOUCH_UI_NONE) jb_put(&jb, "{\"hit\":0,\"r\":\"no_hit\"}");
-            else jb_put(&jb, "{\"hit\":1,\"act\":%d}", act);
+            if (act == TOUCH_UI_SPENT) jb_put(&jb, "{\"hit\":0,\"r\":\"spent\"}");
+            else if (act == TOUCH_UI_NONE) jb_put(&jb, "{\"hit\":0,\"r\":\"no_hit\"}");
+            else {
+                const char *bn = btn_name(act);
+                if (*bn) jb_put(&jb, "{\"hit\":1,\"act\":%d,\"btn\":\"%s\"}", act, bn);
+                else jb_put(&jb, "{\"hit\":1,\"act\":%d}", act);
+            }
             *page = UI_PAGE_TANK;
             rc = UI_OK;
             goto dispatched;
@@ -456,7 +478,8 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         } else if (!strcmp(verb, "knock")) {
             ui_port_panel_knock(t, (int)x, (int)y);
         }
-        jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
+        jb_t b; jb_init(&b, out, cap);
+        jb_put(&b, "{\"act\":%d}", ui_port_take_action());
         *page = UI_PAGE_TANK;
         rc = UI_OK;
     } else if (!strcmp(verb, "tool")) {

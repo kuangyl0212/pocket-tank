@@ -26,6 +26,7 @@
 #include "setup.h"
 #include "advisor.h"
 #include "ui_state.h"
+#include "touch_ui.h"
 #include "pt_screen.h"
 
 static tank_t T;
@@ -118,6 +119,7 @@ static void fresh_tank(void) {
     tank_new_population(&T);
     progression_sd_grant(&T, 500);
     ui_state_bind(&T);
+    ui_port_remote_reset();
 }
 
 /* a well-formed object snapshot: opens and closes with braces, no leading clip. */
@@ -430,6 +432,7 @@ static int selftest_touch_verbs(void) {
     CHECK(j_int(resp, "hit", &hit) && hit == 1, "card hit: hit=1");
     long act = 0;
     CHECK(j_int(resp, "act", &act) && act > 0, "card hit: carries an action code");
+    CHECK(j_str(resp, "btn", tok, sizeof tok) && !strcmp(tok, "tool"), "card hit: btn=tool");
     CHECK(T.tool == TOOL_HAND, "the chip DONE put the tool back");
 
     /* --- knock reaches the water tap at the mapped point --- */
@@ -447,6 +450,13 @@ static int selftest_touch_verbs(void) {
     CHECK(rc == UI_OK, "release accepted");
     rc = ui_state_dispatch(&T, "drag 110 100", resp, sizeof resp, &page, &err);
     CHECK(rc != UI_OK, "drag with no finger down rejected");
+    rc = ui_state_dispatch(&T, "release 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK, "release with no finger down rejected");
+
+    /* --- I2: a dropped link's held finger drops on reset; reconnect taps work --- */
+    ui_port_remote_reset();
+    CHECK(ui_port_selected_card() == -1, "remote reset clears the selected card");
+    CHECK(ui_port_take_action() == TOUCH_UI_NONE, "remote reset clears the pending action");
 
     /* --- a card up: tapping the fish opens it; the drag stroke stays off the
      * water while the card owns the glass (the core holds the dismissal parity) --- */
@@ -456,6 +466,9 @@ static int selftest_touch_verbs(void) {
     snprintf(cmd, sizeof cmd, "tap %d %d", fpx, fpy);
     rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
     CHECK(rc == UI_OK, "tap on the fish accepted");
+    long tap_act = -1;
+    CHECK(j_int(resp, "act", &tap_act), "tap reply carries an act code");
+    CHECK(tap_act == TOUCH_UI_CARD_OPEN, "tap on the fish reports CARD_OPEN");
     CHECK(ui_port_selected_card() == 0, "tap on the fish opens its card");
     ui_state_dispatch(&T, "press 120 150", resp, sizeof resp, &page, &err);
     ui_state_dispatch(&T, "drag 60 60", resp, sizeof resp, &page, &err);

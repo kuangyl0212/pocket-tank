@@ -244,8 +244,6 @@ static void test_slow_press_water_ignored(void) {
 
 /* ---- synthetic finger: press / drag / release flow ---- */
 
-static void clock_s(double s) { touch_ui_clock(&U, s); }
-
 /* press at (px,py), advance the core clock to hold_s, release at (ex,ey). A fresh
  * clock baseline first: the press stamp must not borrow the previous gesture's
  * leftover now (otherwise the elapsed measures the gap between two gestures). */
@@ -397,7 +395,8 @@ static void test_w_window_deport(void) {
      * press moment first, so the press stamp reads the press time, not a leftover. */
     touch_ui_clock(&U, 0.12);
     touch_ui_begin(&U, &T, 120.0f, 330.0f);
-    touch_ui_end(&U, &T, 120.0f, 330.0f);
+    int r1 = touch_ui_end(&U, &T, 120.0f, 330.0f);
+    CHECK(r1 == TOUCH_UI_SPENT, "the opening tap's double: DEPORT spent");
     CHECK(!T.fish[N_FISH_MAX].deported, "the opening tap's double: DEPORT spent");
     /* past the 0.2 s window: DEPORT acts */
     touch_ui_clock(&U, 0.6);
@@ -416,7 +415,8 @@ static void test_w_window_name(void) {
     float nx = bx + bw / 2.0f, ny = by + bh / 2.0f;
     touch_ui_clock(&U, 0.12);
     touch_ui_begin(&U, &T, nx, ny);
-    touch_ui_end(&U, &T, nx, ny);
+    int r1 = touch_ui_end(&U, &T, nx, ny);
+    CHECK(r1 == TOUCH_UI_SPENT, "the opening tap's double: NAME spent");
     CHECK(!touch_ui_milestones_wanted(&U), "the opening tap's double: NAME spent");
     touch_ui_clock(&U, 0.6);
     touch_ui_begin(&U, &T, nx, ny);
@@ -436,11 +436,39 @@ static void test_w_window_shelve(void) {
     touch_ui_clock(&U, 0.12);
     touch_ui_begin(&U, &T, sx, sy);
     int r1 = touch_ui_end(&U, &T, sx, sy);
-    CHECK(r1 == TOUCH_UI_NONE, "the opening tap's double: SHELVE spent");
+    CHECK(r1 == TOUCH_UI_SPENT, "the opening tap's double: SHELVE spent");
     touch_ui_clock(&U, 0.6);
     touch_ui_begin(&U, &T, sx, sy);
     int r2 = touch_ui_end(&U, &T, sx, sy);
     CHECK(r2 == TOUCH_UI_SHELVE, "past the window: SHELVE arms");
+}
+
+/* I2: a link drop / reconnect / reset must drop the held finger and every core
+ * state; a fresh tap afterwards still opens a card. */
+static void test_remote_reset_clears_state(void) {
+    fresh();
+    touch_ui_begin(&U, &T, 120.0f, 150.0f);
+    CHECK(touch_ui_finger_down(&U), "finger down after begin");
+    touch_ui_reset(&U);
+    CHECK(!touch_ui_finger_down(&U), "reset drops the held finger");
+    CHECK(touch_ui_selected(&U) == -1, "reset drops the open card");
+    CHECK(touch_ui_last_tool(&U) == TOOL_HAND, "reset restores the bare-hand tool");
+    CHECK(!touch_ui_milestones_wanted(&U), "reset clears the milestones intent");
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "a fresh tap opens a card after reset");
+}
+
+/* I4: the W window guards only DEPORT / SHELVE / NAME; an empty-glass tap that
+ * closes the fish card within 0.2 s must still dismiss it. */
+static void test_w_window_keeps_dismiss(void) {
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "the fish card is up");
+    touch_ui_clock(&U, 0.12);
+    touch_ui_tap(&U, &T, 220.0f, 250.0f, true, true);
+    CHECK(touch_ui_selected(&U) == -1, "empty glass still dismisses within the W window");
 }
 
 int selftest_touch_ui(void) {
@@ -472,6 +500,8 @@ int selftest_touch_ui(void) {
     test_w_window_deport();
     test_w_window_name();
     test_w_window_shelve();
+    test_remote_reset_clears_state();
+    test_w_window_keeps_dismiss();
     if (fails) { printf("touch-ui: %d check(s) FAILED\n", fails); return 1; }
     printf("touch-ui: feed, card dismiss, 38 px + snapshot, visitor, crab coin, snail/urchin/"
            "seahorse/shrimp cards, crab scare, tool lock, GIVE modal, 10 s auto-dismiss, synthetic "

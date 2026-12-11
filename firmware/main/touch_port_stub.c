@@ -28,9 +28,26 @@ static touch_ui_t s_remote;
 static bool s_finger;
 static float s_wx, s_wy;
 static bool s_inited;
+static int s_last_act;
 
 static void ensure_init(void) {
     if (!s_inited) { touch_ui_init(&s_remote); s_inited = true; }
+}
+
+/* disconnect / power-on / new session: drop the remote finger and every core
+ * state, so a finger held when the link dropped cannot keep feeding the engine
+ * after reconnect (review I2). */
+void ui_port_remote_reset(void) {
+    touch_ui_reset(&s_remote);
+    s_finger = false;
+    s_wx = s_wy = 0.0f;
+    s_last_act = TOUCH_UI_NONE;
+}
+
+int ui_port_take_action(void) {
+    int a = s_last_act;
+    s_last_act = TOUCH_UI_NONE;
+    return a;
 }
 
 static void remote_clock(void) {
@@ -66,7 +83,7 @@ bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y) {
     s_finger = false;
     ensure_init();
     remote_clock();
-    touch_ui_end(&s_remote, t, (float)wx, (float)wy);
+    s_last_act = touch_ui_end(&s_remote, t, (float)wx, (float)wy);
     return true;
 }
 
@@ -74,7 +91,7 @@ bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
     ensure_init();
-    touch_ui_knock(&s_remote, t, (float)wx, (float)wy);
+    s_last_act = touch_ui_knock(&s_remote, t, (float)wx, (float)wy);
     return true;
 }
 

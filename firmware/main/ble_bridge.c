@@ -237,6 +237,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = s_evt_notify = false;
             memset(&s_evt_notice, 0, sizeof s_evt_notice);   /* a later subscriber gets a fresh notice snapshot */
             memset(&s_evt_ui, 0, sizeof s_evt_ui);
+            ui_port_remote_reset();                          /* drop a finger held at drop (review I2) */
         }
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);
         adv_start();                                               /* keep serving */
@@ -255,6 +256,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             s_evt_notify = event->subscribe.cur_notify != 0;
             memset(&s_evt_notice, 0, sizeof s_evt_notice);   /* re-subscribe: the next poll sends one current notice frame */
             memset(&s_evt_ui, 0, sizeof s_evt_ui);
+            ui_port_remote_reset();                          /* a fresh session: no stale remote finger */
         }
         break;
     default:
@@ -407,6 +409,7 @@ void ble_bridge_start(void) {
     s_evt_notify = false;
     memset(&s_evt_notice, 0, sizeof s_evt_notice);
     memset(&s_evt_ui, 0, sizeof s_evt_ui);
+    ui_port_remote_reset();
     nimble_port_freertos_init(host_task);
 }
 

@@ -79,6 +79,8 @@ void touch_ui_init(touch_ui_t *u) {
     u->finger.press_us = 0;
 }
 
+void touch_ui_reset(touch_ui_t *u) { touch_ui_init(u); }
+
 void touch_ui_clock(touch_ui_t *u, double now_s) {
     u->now_us = (int64_t)(now_s * 1000000.0);
 }
@@ -94,6 +96,8 @@ void touch_ui_press_snapshot(touch_ui_t *u, const tank_t *t) {
 int touch_ui_selected(const touch_ui_t *u) { return u->sel; }
 
 bool touch_ui_milestones_wanted(const touch_ui_t *u) { return u->milestones_wanted; }
+
+int touch_ui_last_tool(const touch_ui_t *u) { return u->last_tool; }
 
 static int card_button_core(touch_ui_t *u, tank_t *t, float x, float y, bool still) {
     lazy_expire(u, t);
@@ -148,7 +152,7 @@ static int card_button_core(touch_ui_t *u, tank_t *t, float x, float y, bool sti
     if (tank_is_visitor(sel) && t->vis_used[sel - N_FISH_MAX]) {
         int ph = render_passport_hit(x, y);
         if (ph == PASSPORT_HIT_DEPORT) {
-            if (opening_spent(u)) { stamp_sel(u, sel); return TOUCH_UI_NONE; }  /* W window: the opening tap's double */
+            if (opening_spent(u)) { stamp_sel(u, sel); return TOUCH_UI_SPENT; }  /* W window: the opening tap's double */
             tank_link_deport(t, sel);
             u->sel = -1;
             return TOUCH_UI_CARD_CLOSE;
@@ -186,7 +190,7 @@ static int card_button_core(touch_ui_t *u, tank_t *t, float x, float y, bool sti
     /* the critter card's SHELVE: asked twice, then onto the shelf
      * (ft3168:1244-1254) */
     if (render_critter_shelve_hit(t, sel, x, y)) {
-        if (opening_spent(u)) { stamp_sel(u, sel); return TOUCH_UI_NONE; }      /* W window */
+        if (opening_spent(u)) { stamp_sel(u, sel); return TOUCH_UI_SPENT; }    /* W window */
         int r = render_critter_shelve_tap(t, sel, x, y);
         int item = render_crit_item_of_card(sel);
         if (r == CRIT_SHELVE_GO && progression_shelve(t, item)) {
@@ -201,7 +205,7 @@ static int card_button_core(touch_ui_t *u, tank_t *t, float x, float y, bool sti
     /* the critter card's NAME: the rename wheel is a setup flow outside this
      * core; the card only asks the App to open milestones (ft3168:1256-1266) */
     if (render_critter_name_hit(t, sel, x, y)) {
-        if (opening_spent(u)) { stamp_sel(u, sel); return TOUCH_UI_NONE; }      /* W window */
+        if (opening_spent(u)) { stamp_sel(u, sel); return TOUCH_UI_SPENT; }    /* W window */
         u->milestones_wanted = true;
         return TOUCH_UI_NAME;
     }
@@ -241,7 +245,6 @@ int touch_ui_card_button(touch_ui_t *u, tank_t *t, float x, float y) {
 
 int touch_ui_tap(touch_ui_t *u, tank_t *t, float x, float y, bool quick, bool still) {
     lazy_expire(u, t);
-    if (opening_spent(u)) return TOUCH_UI_NONE;   /* W window: the opening tap's double eats the whole press */
     int r = card_button_core(u, t, x, y, still);
     if (r != TOUCH_UI_NONE) return r;
 
@@ -361,10 +364,6 @@ int touch_ui_end(touch_ui_t *u, tank_t *t, float x, float y) {
      *    finger still counts as down. */
     int r = still ? touch_ui_card_button(u, t, x, y) : TOUCH_UI_NONE;
     if (r != TOUCH_UI_NONE) { f->down = false; return r; }
-
-    /* the W window spends the whole press: it neither closes the card nor feeds /
-     * taps the water (THE TOUCH RULE, touch_gate.h:75-79) */
-    if (opening_spent(u)) { f->down = false; return TOUCH_UI_NONE; }
 
     /* 2. a tool in hand owns the glass: only the chip's DONE answers (above);
      *    an ignored press drops any card that was up (ft3168:1176) */
