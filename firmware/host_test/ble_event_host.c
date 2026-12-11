@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "ble_event.h"
+#include "tank.h"
 
 static char got[128];
 static int fails;
@@ -54,6 +55,26 @@ int main(void) {
     CHECK (ble_event_notice_step(&st3, &nt, 0, tiny, sizeof tiny) == 0, "cap too small");
     CHECK (tiny[0] == 0, "cap too small leaves empty");
     CHECK (ble_event_notice_step(&st3, &nt, 0, got, sizeof got) > 0, "state not advanced");
+
+    /* ui snapshot line: first frame, quiet before 1 s, change emits, heartbeat */
+    ble_event_ui_state_t ui = {0};
+    CHECK(ble_event_ui_step(&ui, -1, TOOL_HAND, "", false, false, false, 0, got, sizeof got) > 0,
+          "ui first frame");
+    CHECK(!strcmp(got, "{\"t\":\"ui\",\"sel\":-1,\"tool\":0,\"modal\":\"\",\"pill\":0,\"lock\":0,\"night\":0}\n"),
+          "ui first frame line");
+    CHECK(ble_event_ui_step(&ui, -1, TOOL_HAND, "", false, false, false, 500000, got, sizeof got) == 0,
+          "ui quiet before 1 s");
+    CHECK(ble_event_ui_step(&ui, 3, TOOL_HAND, "", false, false, false, 600000, got, sizeof got) > 0,
+          "ui card open emits");
+    CHECK(strstr(got, "\"sel\":3") != NULL, "ui frame carries sel=3");
+    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "", false, false, false, 700000, got, sizeof got) > 0,
+          "ui tool switch emits");
+    CHECK(strstr(got, "\"tool\":1") != NULL, "ui frame carries tool=1");
+    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, 800000, got, sizeof got) > 0,
+          "ui modal emits");
+    CHECK(strstr(got, "\"modal\":\"give\"") != NULL, "ui frame carries modal give");
+    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, 1800000, got, sizeof got) > 0,
+          "ui heartbeat at 1 s");
 
     test_sound(&fails);
 

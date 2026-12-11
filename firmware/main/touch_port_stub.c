@@ -1,6 +1,8 @@
 #include "touch_port.h"
 #include "pt_screen.h"
 #include "ui_state.h"
+#include "touch_ui.h"
+#include "esp_timer.h"
 
 /* The companion App's synthetic panel tap (`ui touch <x> <y>`). The stub has
  * no touch chip, so this is the injection seam the real port's poll stands in
@@ -16,10 +18,107 @@ bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y) {
     return true;
 }
 
+/* ---- the remote synthetic finger (`ui press` / `drag` / `release`) ----
+ * The SuperMini has no touch chip; the phone's gestures arrive as these verbs.
+ * The finger stays down between `press` and `release`, and touch_port_poll
+ * re-streams it to the engine every frame, the way the FT3168 poll does on the
+ * other boards. The semantic core lives in common/touch_ui.c so the same
+ * press / hold / release classification runs in the host selftests. */
+static touch_ui_t s_remote;
+static bool s_finger;
+static float s_wx, s_wy;
+static bool s_inited;
+static int s_last_act;
+
+static void ensure_init(void) {
+    if (!s_inited) { touch_ui_init(&s_remote); s_inited = true; }
+}
+
+/* disconnect / power-on / new session: drop the remote finger and every core
+ * state, so a finger held when the link dropped cannot keep feeding the engine
+ * after reconnect (review I2). */
+void ui_port_remote_reset(void) {
+    touch_ui_reset(&s_remote);
+    s_finger = false;
+    s_wx = s_wy = 0.0f;
+    s_last_act = TOUCH_UI_NONE;
+}
+
+int ui_port_take_action(void) {
+    int a = s_last_act;
+    s_last_act = TOUCH_UI_NONE;
+    return a;
+}
+
+static void remote_clock(void) {
+    touch_ui_clock(&s_remote, (double)esp_timer_get_time() / 1e6);
+}
+
+bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    ensure_init();
+    remote_clock();
+    touch_ui_begin(&s_remote, t, (float)wx, (float)wy);
+    s_finger = true;
+    s_wx = (float)wx; s_wy = (float)wy;
+    return true;
+}
+
+bool ui_port_panel_drag(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (!s_finger) return false;
+    ensure_init();
+    remote_clock();
+    s_wx = (float)wx; s_wy = (float)wy;
+    touch_ui_move(&s_remote, t, s_wx, s_wy);
+    return true;
+}
+
+bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (!s_finger) return false;
+    s_finger = false;
+    ensure_init();
+    remote_clock();
+    s_last_act = touch_ui_end(&s_remote, t, (float)wx, (float)wy);
+    return true;
+}
+
+bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    ensure_init();
+    s_last_act = touch_ui_knock(&s_remote, t, (float)wx, (float)wy);
+    return true;
+}
+
+int ui_port_panel_card(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return TOUCH_UI_NONE;
+    ensure_init();
+    return touch_ui_card_button(&s_remote, t, (float)wx, (float)wy);
+}
+
+bool ui_port_set_tool(tank_t *t, int tool) {
+    tank_set_tool(t, tool);
+    return true;
+}
+
+int ui_port_selected_card(void) { ensure_init(); return touch_ui_selected(&s_remote); }
+
 bool touch_port_init(void) { return false; }
 bool touch_port_deep_sleep(void) { return false; }
-void touch_port_poll(tank_t *t) { (void)t; }
-int  touch_port_selected(void) { return -1; }
+void touch_port_poll(tank_t *t) {
+    if (s_finger) {
+        remote_clock();
+        touch_ui_move(&s_remote, t, s_wx, s_wy);
+    }
+    touch_ui_tick(&s_remote, t, (double)esp_timer_get_time() / 1e6);
+}
+int  touch_port_selected(void) { return touch_ui_selected(&s_remote); }
 void touch_port_select(int fish, int64_t now_us) { (void)fish; (void)now_us; }
 static bool s_ms;
 bool touch_port_milestones(void) { return s_ms; }

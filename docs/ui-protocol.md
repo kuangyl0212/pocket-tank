@@ -54,6 +54,78 @@ Responses after `feed` / `clean` target the live tank: `UI|tank|{}`.
 | `ui clean`                                | wipe the algae film off the glass               | `tank`    |
 | `ui touch <x> <y>`                        | tap the tank view at panel point, 0..239 each   | `tank`    |
 
+### Remote finger verbs
+
+These drive the phone-side synthetic finger through the same semantic core the
+board's own panel port feeds. Coordinates are panel integers 0..239; a
+non-numeric, missing or out-of-range pair replies `UI|err|bad_arg`.
+
+| Command                    | Effect                                                                  | Refreshes |
+|----------------------------|-------------------------------------------------------------------------|-----------|
+| `ui press <x> <y>`         | finger down at the point; records the press-time snapshot              | `tank`    |
+| `ui drag <x> <y>`          | move the held finger; the stroke streams to the engine each frame      | `tank`    |
+| `ui release <x> <y>`       | classify the lift (hold / decor / feed-drag / tap) and end the finger  | `tank`    |
+| `ui tap <x> <y>`           | one quick press + release through the full chain                        | `tank`    |
+| `ui knock <x> <y>`         | straight water tap; cards, fish and critters are never hit-tested      | `tank`    |
+| `ui card <x> <y>`          | card buttons only; see reply shape below                                 | `tank`    |
+| `ui tool hand\|sponge\|scissors` | pick up / put back a tool (`breed` is `bad_arg`)                  | `tank`    |
+
+`ui drag` / `ui release` with no finger currently down are rejected
+(`bad_arg`); an off-glass point likewise. While a card is open the drag stroke
+never reaches the water.
+
+`ui card <x> <y>` routes the point to the card-button chain only. Reply:
+
+- hit:   `{"hit":1,"act":<code>,"btn":"<name>"}` — `code` is one of the
+  `TOUCH_UI_*` action codes in `common/touch_ui.h`; `btn` is the stable button
+  symbol (`give` `tool` `next` `nav` `shelve` `name` `collect` `card` `coin`),
+  omitted when the action carries no button identity
+- spent: `{"hit":0,"r":"spent"}` — the press was eaten by the 0.2 s opening-tap
+  double-tap guard (DEPORT / SHELVE / NAME)
+- miss:  `{"hit":0,"r":"no_hit"}` — nothing answered
+
+The finger verbs (`release` / `tap` / `knock`) reply `{"act":<code>}`, where
+`code` is the resulting `TOUCH_UI_*` action (`0` = nothing acted). `press` /
+`drag` are state verbs and reply with no action.
+
+This operand count disambiguates from the snapshot query: `ui card <slot>`
+(one integer) returns the fish-card snapshot; `ui card <x> <y>` (two integers)
+runs the button verb.
+
+A second `ui press` while a finger is already down **replaces** the held press:
+the coordinates, snapshot and press stamp reset; it does not stack two fingers.
+
+## EVT: live ui state line
+
+Subscribers to the EVT characteristic receive, in addition to the existing
+`sand-dollar` / `notice` lines, a compact mirror of the live touch state. The
+line is emitted once when any field changes and then on a 1 s heartbeat while
+unchanged; it is quiet otherwise:
+
+```
+{"t":"ui","sel":<int>,"tool":<int>,"modal":"<id>","pill":0|1,"lock":0|1,"night":0|1}\n
+```
+
+| Field   | Meaning                                                        |
+|---------|----------------------------------------------------------------|
+| `sel`   | open card: fish slot, visitor id, `RENDER_CARD_*`; `-1` none   |
+| `tool`  | tool in hand: `0` hand, `1` sponge, `2` scissors, `3` breed (see note) |
+| `modal` | current popup id, or `""`; only the GIVE modal maps to `"give"` today |
+| `pill`  | battery pill up                                                |
+| `lock`  | touch lock engaged                                             |
+| `night` | night mode on                                                  |
+
+`tool=3` (`TOOL_BREED`) is the pairing tool: it is not reachable through any
+remote verb (`ui tool breed` is `bad_arg`), but the engine can hold it while a
+board-side pairing flow runs. The EVT line mirrors the engine enum transparently
+rather than normalizing it; the App should treat an unknown tool value as
+"other tool" and must not assume 0..2.
+
+**Known gap (not this round):** a tap on a fish card's body or a critter's NAME
+sets an internal milestones intent, but it is **not** carried up to the App —
+neither an EVT field nor a verb reply. The milestones page itself is out of
+scope for the tank main screen this round; the intent bit is cleared on reset.
+
 ### `set` keys and values
 
 | `key`      | `value`            | Effect                         |

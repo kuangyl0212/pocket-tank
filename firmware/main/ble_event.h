@@ -38,4 +38,27 @@ typedef struct {
 int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
                           int64_t now_us, char *buf, int cap);
 
+/* ---- the ui snapshot line (Task F1 commit 2) ----
+ * A compact mirror of the live touch state the App's tank view renders from.
+ * `sel` = open card (fish slot, visitor RENDER_CARD_*; -1 none), `tool` = one
+ * of TOOL_HAND / TOOL_SPONGE / TOOL_SCISSORS, `modal` = the current popup id or
+ * "", pill/lock/night the real board state bits. The step machine emits one
+ * frame on any change and a 1 s heartbeat while unchanged; quiet otherwise. */
+typedef struct {
+    bool has_sent;
+    int sel;
+    int tool;
+    const char *modal;
+    bool pill;
+    bool lock;
+    bool night;
+    int64_t last_us;
+} ble_event_ui_state_t;
+
+/* 纯状态机:返回 > 0 = buf 里有一条要发的行;0 = 不发(cap 不足或未变化,状态不推进).
+ * 任一字段变化立刻发;同一状态每 1_000_000 us 心跳一次. */
+int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *modal,
+                       bool pill, bool lock, bool night, int64_t now_us,
+                       char *buf, int cap);
+
 #endif

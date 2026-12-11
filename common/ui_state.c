@@ -7,6 +7,7 @@
  * fixed buffer. See docs/ui-protocol.md for the pinned contract.
  */
 #include "ui_state.h"
+#include "touch_ui.h"
 
 #include "progression.h"
 #include "setup.h"
@@ -72,6 +73,23 @@ static void jb_str(jb_t *b, const char *v) {
 
 /* 0..10 drive -> rounded int (drives are floats in the reflex layer) */
 static int r9(float v) { if (v < 0) v = 0; if (v > 10) v = 10; return (int)(v + 0.5f); }
+
+/* stable button symbol for a TOUCH_UI_* action code; "" when the action carries
+ * no button identity. The App matches on this rather than the numeric code. */
+static const char *btn_name(int act) {
+    switch (act) {
+    case TOUCH_UI_GIVE_MODAL: return "give";
+    case TOUCH_UI_TOOL:       return "tool";
+    case TOUCH_UI_NEXT:       return "next";
+    case TOUCH_UI_NAV:        return "nav";
+    case TOUCH_UI_SHELVE:     return "shelve";
+    case TOUCH_UI_NAME:       return "name";
+    case TOUCH_UI_COLLECT:    return "collect";
+    case TOUCH_UI_CARD_OPEN:  return "card";
+    case TOUCH_UI_COIN:       return "coin";
+    default:                  return "";
+    }
+}
 /* 0..1 personality -> rounded 0..10 */
 static int r10(float v) { if (v < 0) v = 0; if (v > 1) v = 1; return (int)(v * 10.0f + 0.5f); }
 
@@ -85,6 +103,32 @@ static bool strict_int(const char *s, long *out) {
     long v = strtol(s, &end, 10);
     if (errno == ERANGE || end == s || *end != '\0') return false;
     *out = v;
+    return true;
+}
+
+/* parse two panel integers 0..239: strict, no trailing garbage (the same gate
+ * the legacy `touch` verb applies). */
+static bool parse_panel_xy(const char *arg, long *x, long *y) {
+    const char *p = arg;
+    while (*p == ' ') p++;
+    const char *qx = p;
+    while (*p && *p != ' ') p++;
+    char xtok[16];
+    size_t nx = (size_t)(p - qx);
+    if (nx >= sizeof xtok) return false;
+    memcpy(xtok, qx, nx); xtok[nx] = '\0';
+    while (*p == ' ') p++;
+    const char *qy = p;
+    while (*p && *p != ' ') p++;
+    char ytok[16];
+    size_t ny = (size_t)(p - qy);
+    if (ny >= sizeof ytok) return false;
+    memcpy(ytok, qy, ny); ytok[ny] = '\0';
+    if (*p) return false;
+    long a, b;
+    if (!strict_int(xtok, &a) || !strict_int(ytok, &b) ||
+        a < 0 || a > 239 || b < 0 || b > 239) return false;
+    *x = a; *y = b;
     return true;
 }
 
@@ -376,6 +420,21 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
     } else if (!strcmp(verb, "settings")) {
         *page = UI_PAGE_SETTINGS; rc = snap_page(out, cap, UI_PAGE_SETTINGS);
     } else if (!strcmp(verb, "card")) {
+        long a, b;
+        if (parse_panel_xy(arg, &a, &b)) {           /* `ui card <x> <y>`: card buttons only */
+            int act = ui_port_panel_card(t, (int)a, (int)b);
+            jb_t jb; jb_init(&jb, out, cap);
+            if (act == TOUCH_UI_SPENT) jb_put(&jb, "{\"hit\":0,\"r\":\"spent\"}");
+            else if (act == TOUCH_UI_NONE) jb_put(&jb, "{\"hit\":0,\"r\":\"no_hit\"}");
+            else {
+                const char *bn = btn_name(act);
+                if (*bn) jb_put(&jb, "{\"hit\":1,\"act\":%d,\"btn\":\"%s\"}", act, bn);
+                else jb_put(&jb, "{\"hit\":1,\"act\":%d}", act);
+            }
+            *page = UI_PAGE_TANK;
+            rc = UI_OK;
+            goto dispatched;
+        }
         int slot = 0;
         if (*arg) {
             long v;
@@ -398,6 +457,40 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         memset(t->algae, 0, sizeof(t->algae));
         t->algae_acc = 0;
         progression_settings_changed();
+        jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
+        *page = UI_PAGE_TANK;
+        rc = UI_OK;
+    } else if (!strcmp(verb, "press") || !strcmp(verb, "drag") || !strcmp(verb, "release") ||
+               !strcmp(verb, "tap") || !strcmp(verb, "knock")) {
+        long x, y;
+        if (!parse_panel_xy(arg, &x, &y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (!strcmp(verb, "press")) {
+            if (!ui_port_panel_press(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        } else if (!strcmp(verb, "drag")) {
+            if (!ui_port_panel_drag(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        } else if (!strcmp(verb, "release")) {
+            if (!ui_port_panel_release(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        } else if (!strcmp(verb, "tap")) {
+            /* one synthetic quick press + release through the common core: the
+             * card buttons answer first, then the bare-tank chain (cards, water) */
+            ui_port_panel_press(t, (int)x, (int)y);
+            ui_port_panel_release(t, (int)x, (int)y);
+        } else if (!strcmp(verb, "knock")) {
+            ui_port_panel_knock(t, (int)x, (int)y);
+        }
+        jb_t b; jb_init(&b, out, cap);
+        jb_put(&b, "{\"act\":%d}", ui_port_take_action());
+        *page = UI_PAGE_TANK;
+        rc = UI_OK;
+    } else if (!strcmp(verb, "tool")) {
+        const char *v = arg;
+        while (*v == ' ') v++;
+        int tool;
+        if (!strcmp(v, "hand")) tool = TOOL_HAND;
+        else if (!strcmp(v, "sponge")) tool = TOOL_SPONGE;
+        else if (!strcmp(v, "scissors")) tool = TOOL_SCISSORS;
+        else { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        ui_port_set_tool(t, tool);
         jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
         *page = UI_PAGE_TANK;
         rc = UI_OK;
@@ -432,6 +525,7 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         rc = UI_OK;
     }
 
+dispatched:
     if (rc != UI_OK && *err == UI_OK) *err = rc;
     return rc;
 }

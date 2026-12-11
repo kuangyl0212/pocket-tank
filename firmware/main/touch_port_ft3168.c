@@ -43,6 +43,8 @@
 #include "progression.h"
 #include "tank_events.h"
 #include "touch_gate.h"
+#include "touch_ui.h"
+#include "pt_screen.h"
 #include "esp_lcd_touch_ft5x06.h"
 #include "esp_lcd_touch_cst816s.h"
 #include "esp_lcd_panel_io.h"
@@ -1454,3 +1456,33 @@ int  touch_port_take_shop(void) { int r = s_shop_act; s_shop_act = 0; return r; 
 void touch_port_set_pill(bool up) { s_pill = up; }
 bool touch_port_battery(void) { return s_bat; }
 void touch_port_show_battery(bool on) { s_bat = on; if (on) { s_bat_us = esp_timer_get_time(); s_sel = -1; } }
+
+/* The companion App's one-shot synthetic tap (the `ui touch` verb). The FT3168
+ * port runs the real gesture chain above; this definition only satisfies the
+ * shared ui_state seam (the SuperMini stub owns the synthetic-finger path). */
+bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    tank_touch_press(t);
+    tank_touch_drag(t, (float)wx, (float)wy);
+    tank_touch_tap(t, (float)wx, (float)wy);
+    return true;
+}
+
+/* The synthetic remote-finger seam (ui_state.h). The FT3168 boards run their
+ * gestures from the real touch chip above; the App-injected press / drag /
+ * release / knock verbs are the SuperMini stub's synthetic-finger path. These
+ * definitions only satisfy the shared ui_state link: the finger verbs report
+ * no glass to act on, the card verb answers no button, tool set forwards to
+ * the engine, and the selected card reads this port's own s_sel. */
+bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
+bool ui_port_panel_drag(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
+bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
+bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
+int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return TOUCH_UI_NONE; }
+bool ui_port_set_tool(tank_t *t, int tool) { tank_set_tool(t, tool); return true; }
+int  ui_port_selected_card(void) { return touch_port_selected(); }
+/* the FT3168 chip drives its own press state; the remote-finger reset and action
+ * accessor are SuperMini/sim-only seams, kept here as no-ops to satisfy the link. */
+void ui_port_remote_reset(void) {}
+int  ui_port_take_action(void) { return TOUCH_UI_NONE; }

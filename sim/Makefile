@@ -447,7 +447,7 @@ companion-ui-test:
 # a -DUI_STATE_STANDALONE_MAIN main runs the page snapshots, buy/reject and
 # settings round-trips, name passthrough and the <= 2 KB size gate.
 UI_STATE_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
-UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c \
+UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c ../common/touch_ui.c \
 	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
 	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
 	../common/gift.c ../common/sdgift.c ../common/swap.c ../common/shelf.c \
@@ -463,6 +463,28 @@ ui-state-test:
 	@mkdir -p build
 	$(CC) $(UI_STATE_CFLAGS) -DUI_STATE_STANDALONE_MAIN $(UI_STATE_SRCS) -o build/ui-state-test -lm -lpthread
 	./build/ui-state-test
+
+# Task F1: the bare-glass touch semantic core (common/touch_ui.c). Plain gcc, no
+# SDL: the same common engine + sim port stubs as the ui-state test; a
+# -DTOUCH_UI_STANDALONE_MAIN main runs the card buttons, fish/visitor/critter
+# hit-testing, coins, water fallback and the 10 s card auto-dismiss gates.
+TOUCH_UI_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+TOUCH_UI_SRCS := selftest_touch_ui.c ../common/touch_ui.c ../common/ui_state.c \
+	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
+	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
+	../common/gift.c ../common/sdgift.c ../common/swap.c ../common/shelf.c \
+	../common/backgrounds.c ../common/icons.c ../common/icons4.c ../common/vicons.c \
+	../common/audio.c ../common/sounds.c ../common/battery.c ../common/passport.c \
+	../common/link.c ../common/tank_link.c ../common/update.c ../common/wifi_nets.c \
+	../common/advanced.c ../common/boot_show.c ../common/octopus.c ../common/octo.c \
+	../common/jelly.c ../common/school.c ../common/piranha_spike.c ../common/lib_thumbs.c \
+	../common/lib_pics.c ../common/xt_notice.c ui_port_sim.c ../firmware/main/pt_screen.c \
+	persist_port_sim.c net_port_sim.c
+
+touch-ui-test:
+	@mkdir -p build
+	$(CC) $(TOUCH_UI_CFLAGS) -DTOUCH_UI_STANDALONE_MAIN $(TOUCH_UI_SRCS) -o build/touch-ui-test -lm -lpthread
+	./build/touch-ui-test
 
 # Task 13a: the on-demand S3 radio over the BLE console (R20 wire, R21 parse).
 # Plain gcc, no SDL: common/wifi_console.c beside the sim net port. The no-radio
@@ -491,4 +513,4 @@ net-llm-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-event-test companion-ui-test ui-state-test wifi-console-test net-llm-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test
