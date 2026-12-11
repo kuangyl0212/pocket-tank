@@ -28,8 +28,10 @@
 #include "director.h"
 #include "notice.h"
 #include "progression.h"
+#include "render.h"
 #include "setup.h"
 #include "ui_state.h"
+#include "touch_port.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -87,6 +89,7 @@ static int64_t  s_conn_start_us;   /* when the current link came up, for the "li
 static bool s_out_notify, s_stat_notify, s_scene_notify, s_tank_notify, s_evt_notify;
 static uint16_t s_out_handle, s_stat_handle, s_scene_handle, s_tank_handle, s_evt_handle;
 static ble_event_notice_state_t s_evt_notice;   /* EVT notice heartbeat state; cleared on (re)subscribe / disconnect / start */
+static ble_event_ui_state_t s_evt_ui;           /* EVT ui snapshot heartbeat state (Task F1 commit 2) */
 static char s_last_stat[192];
 static int s_frames;
 static int64_t s_stat_last;
@@ -233,6 +236,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
             s_conn = BLE_HS_CONN_HANDLE_NONE;
             s_out_notify = s_stat_notify = s_scene_notify = s_tank_notify = s_evt_notify = false;
             memset(&s_evt_notice, 0, sizeof s_evt_notice);   /* a later subscriber gets a fresh notice snapshot */
+            memset(&s_evt_ui, 0, sizeof s_evt_ui);
         }
         portENTER_CRITICAL(&s_mux); ble_line_reset(); portEXIT_CRITICAL(&s_mux);
         adv_start();                                               /* keep serving */
@@ -250,6 +254,7 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         if (event->subscribe.attr_handle == s_evt_handle) {
             s_evt_notify = event->subscribe.cur_notify != 0;
             memset(&s_evt_notice, 0, sizeof s_evt_notice);   /* re-subscribe: the next poll sends one current notice frame */
+            memset(&s_evt_ui, 0, sizeof s_evt_ui);
         }
         break;
     default:
@@ -401,6 +406,7 @@ void ble_bridge_start(void) {
     s_stat_last = esp_timer_get_time();
     s_evt_notify = false;
     memset(&s_evt_notice, 0, sizeof s_evt_notice);
+    memset(&s_evt_ui, 0, sizeof s_evt_ui);
     nimble_port_freertos_init(host_task);
 }
 
@@ -481,6 +487,17 @@ void ble_bridge_poll(tank_t *t) {
         char line[96];
         const int len = ble_event_notice_step(&s_evt_notice, notice_current(),
                                               esp_timer_get_time(), line, (int)sizeof line);
+        if (len > 0) notify_handle(s_evt_handle, line, len);
+    }
+
+    /* EVT (Task F1 commit 2): ui snapshot - one frame on any change, a 1 s
+       heartbeat while unchanged; the rest is quiet. */
+    if (s_evt_notify) {
+        char line[96];
+        const char *modal = render_give_modal_step(t) != RENDER_GM_OFF ? "give" : "";
+        const int len = ble_event_ui_step(&s_evt_ui, touch_port_selected(), t->tool, modal,
+                        touch_port_battery(), touch_port_touch_lock(), t->night,
+                        esp_timer_get_time(), line, (int)sizeof line);
         if (len > 0) notify_handle(s_evt_handle, line, len);
     }
 }

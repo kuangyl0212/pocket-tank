@@ -6,6 +6,7 @@
 #include "ble_event.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #define BLE_EVENT_LEFT_MIN      0.20f          /* floor the clamped remaining time shows */
 #define BLE_EVENT_LEFT_MAX      NOTICE_UP_S
@@ -69,6 +70,35 @@ int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
     st->kind = nt->kind;
     st->fish = nt->fish;
     st->bit = nt->bit;
+    st->last_us = now_us;
+    return wrote;
+}
+
+#define BLE_UI_HEARTBEAT_US 1000000         /* same ui state re-sent once a second */
+
+int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *modal,
+                      bool pill, bool lock, bool night, int64_t now_us,
+                      char *buf, int cap) {
+    if (st == NULL) return 0;
+    if (modal == NULL) modal = "";
+
+    bool same = st->has_sent && st->sel == sel && st->tool == tool &&
+                st->pill == pill && st->lock == lock && st->night == night &&
+                st->modal && strcmp(st->modal, modal) == 0;
+    if (same && now_us - st->last_us < BLE_UI_HEARTBEAT_US) return 0;
+
+    int wrote = snprintf(buf, (size_t)cap,
+        "{\"t\":\"ui\",\"sel\":%d,\"tool\":%d,\"modal\":\"%s\",\"pill\":%d,\"lock\":%d,\"night\":%d}\n",
+        sel, tool, modal, pill ? 1 : 0, lock ? 1 : 0, night ? 1 : 0);
+    if (wrote < 0 || wrote >= cap) { buf[0] = '\0'; return 0; }
+
+    st->has_sent = true;
+    st->sel = sel;
+    st->tool = tool;
+    st->modal = modal;
+    st->pill = pill;
+    st->lock = lock;
+    st->night = night;
     st->last_us = now_us;
     return wrote;
 }

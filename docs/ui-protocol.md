@@ -84,6 +84,26 @@ This operand count disambiguates from the snapshot query: `ui card <slot>`
 (one integer) returns the fish-card snapshot; `ui card <x> <y>` (two integers)
 runs the button verb.
 
+## EVT: live ui state line
+
+Subscribers to the EVT characteristic receive, in addition to the existing
+`sand-dollar` / `notice` lines, a compact mirror of the live touch state. The
+line is emitted once when any field changes and then on a 1 s heartbeat while
+unchanged; it is quiet otherwise:
+
+```
+{"t":"ui","sel":<int>,"tool":<int>,"modal":"<id>","pill":0|1,"lock":0|1,"night":0|1}\n
+```
+
+| Field   | Meaning                                                        |
+|---------|----------------------------------------------------------------|
+| `sel`   | open card: fish slot, visitor id, `RENDER_CARD_*`; `-1` none   |
+| `tool`  | tool in hand: `0` hand, `1` sponge, `2` scissors               |
+| `modal` | current popup id, or `""`; only the GIVE modal maps to `"give"` today |
+| `pill`  | battery pill up                                                |
+| `lock`  | touch lock engaged                                             |
+| `night` | night mode on                                                  |
+
 ### `set` keys and values
 
 | `key`      | `value`            | Effect                         |
