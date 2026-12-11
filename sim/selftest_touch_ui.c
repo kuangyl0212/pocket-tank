@@ -20,11 +20,9 @@
  *  10  the card auto-dismisses after 10 s;
  *  11  a slow press on the water does nothing (the hold, not a tap).
  *
- * TODO(fixture): the octopus card path (tank_octopus_hit -> RENDER_CARD_OCTOPUS)
- * needs the octopus prototype positioned through a ticking tank; this plain host
- * harness constructs the other critters from direct state. The octopus hit/live
- * path is already covered by the app-build selftests selftest_octokeep and
- * selftest_octofind; the touch_ui core only routes the hit to the card toggle.
+ * The octopus body hit is placed directly through tank_octopus_place (no ticking
+ * engine needed); octopus find / collect / live are covered by selftest_octokeep
+ * and selftest_octofind.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,12 +199,16 @@ static void test_crab_card_and_scare(void) {
 
 static void test_tool_inhand_water_ignored(void) {
     fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);                          /* open the fish card */
+    CHECK(touch_ui_selected(&U) == 0, "fish card up");
     T.tool = TOOL_SPONGE;
     int before = food_alive();
     /* deep water, clear of the DONE chip's loose hit rect (render.c:12617) */
     tap_at(220.0f, 250.0f, true, true);
     CHECK(food_alive() == before, "a tool in hand: a water tap drops no pellets");
     CHECK(T.tool == TOOL_SPONGE, "the tool stays in hand (DONE first)");
+    CHECK(touch_ui_selected(&U) == -1, "the ignored press drops the card (ft3168:1176)");
 }
 
 static void test_give_tile_modal(void) {
@@ -240,6 +242,207 @@ static void test_slow_press_water_ignored(void) {
     CHECK(food_alive() == before, "a slow press on the water drops no pellets");
 }
 
+/* ---- synthetic finger: press / drag / release flow ---- */
+
+static void clock_s(double s) { touch_ui_clock(&U, s); }
+
+/* press at (px,py), advance the core clock to hold_s, release at (ex,ey). A fresh
+ * clock baseline first: the press stamp must not borrow the previous gesture's
+ * leftover now (otherwise the elapsed measures the gap between two gestures). */
+static int finger_flow(float px, float py, float ex, float ey, double hold_s) {
+    touch_ui_clock(&U, 0.0);
+    touch_ui_begin(&U, &T, px, py);
+    touch_ui_clock(&U, hold_s);
+    return touch_ui_end(&U, &T, ex, ey);
+}
+
+static void test_finger_lifecycle(void) {
+    fresh();
+    CHECK(!touch_ui_finger_down(&U), "no finger down initially");
+    touch_ui_begin(&U, &T, 120.0f, 150.0f);
+    CHECK(touch_ui_finger_down(&U), "the finger is down after begin");
+    float fx, fy; touch_ui_finger_pos(&U, &fx, &fy);
+    CHECK(fx == 120.0f && fy == 150.0f, "the finger reports its press point");
+    touch_ui_move(&U, &T, 130.0f, 150.0f);
+    touch_ui_finger_pos(&U, &fx, &fy);
+    CHECK(fx == 130.0f && fy == 150.0f, "move updates the finger position");
+    CHECK(T.drag_active, "the frame streams the drag to the engine");
+    touch_ui_end(&U, &T, 130.0f, 150.0f);
+    CHECK(!touch_ui_finger_down(&U), "the finger is gone after release");
+}
+
+static void test_hold_calm_boundaries(void) {
+    fresh();
+    touch_ui_begin(&U, &T, 120.0f, 150.0f);
+    touch_ui_clock(&U, 0.299);
+    touch_ui_move(&U, &T, 120.0f, 151.0f);
+    CHECK(!T.hold_active, "299 ms: no calm hold");
+    fresh();
+    touch_ui_begin(&U, &T, 120.0f, 150.0f);
+    touch_ui_clock(&U, 0.301);
+    touch_ui_move(&U, &T, 120.0f, 179.0f);
+    CHECK(T.hold_active, "301 ms, 29 px down: the calm hold fires");
+    fresh();
+    touch_ui_begin(&U, &T, 120.0f, 150.0f);
+    touch_ui_clock(&U, 0.301);
+    touch_ui_move(&U, &T, 120.0f, 180.0f);
+    CHECK(!T.hold_active, "301 ms, 30 px down: past the vertical still gate, no hold");
+}
+
+static void test_decor_hold_boundaries(void) {
+    fresh();
+    T.sd_unlocks |= SD_ITEM_CASTLE;
+    tank_decor_set(&T, 2, 120.0f, DECOR_Z_FRONT);
+    CHECK(tank_decor_hit(&T, 120.0f, 430.0f) >= 0, "the castle is under the finger");
+    int r = finger_flow(120.0f, 430.0f, 122.0f, 431.0f, 0.699);
+    CHECK(r != TOUCH_UI_DECOR_HOLD, "699 ms: no decor long-press");
+    r = finger_flow(120.0f, 430.0f, 122.0f, 431.0f, 0.701);
+    CHECK(r == TOUCH_UI_DECOR_HOLD, "701 ms, 23 px: the decor long-press classified");
+    fresh();
+    T.sd_unlocks |= SD_ITEM_CASTLE;
+    tank_decor_set(&T, 2, 120.0f, DECOR_Z_FRONT);
+    r = finger_flow(120.0f, 430.0f, 144.0f, 430.0f, 0.701);   /* 24 px sideways */
+    CHECK(r != TOUCH_UI_DECOR_HOLD, "701 ms, 24 px: no decor long-press");
+}
+
+static void test_feed_drag_boundaries(void) {
+    const float top = tank_glass_top(120.0f);
+    fresh();
+    int b = food_alive();
+    finger_flow(120.0f, top + 10.0f, 120.0f, top + 49.0f, 0.1);   /* dy 39 */
+    CHECK(food_alive() == b, "a 39 px pull-down does not feed");
+    fresh();
+    b = food_alive();
+    finger_flow(120.0f, top + 10.0f, 120.0f, top + 50.0f, 0.1);   /* dy 40 */
+    CHECK(food_alive() == b + 3, "a 40 px pull-down feeds three pellets");
+    fresh();
+    b = food_alive();
+    finger_flow(120.0f, top + 60.0f, 120.0f, top + 100.0f, 0.1);  /* 60 px off the surface */
+    CHECK(food_alive() == b, "starting 60 px off the surface does not feed");
+}
+
+static void test_slide_lift_no_card(void) {
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    int r = finger_flow(100.0f, 150.0f, 130.0f, 150.0f, 0.1);   /* 30 px sideways: not still */
+    CHECK(r == TOUCH_UI_NONE, "a sliding lift answers no fish card");
+    CHECK(touch_ui_selected(&U) == -1, "the sliding lift did not open a card");
+}
+
+static void test_slide_lift_no_tool(void) {
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);                          /* the fish card up */
+    CHECK(touch_ui_selected(&U) == 0, "the fish card is up");
+    float tx = -1.0f, ty = -1.0f;
+    for (float y = 0.0f; y < TANK_H; y += 6.0f)
+        for (float x = 0.0f; x < TANK_W; x += 6.0f)
+            if (render_tools_hit(&T, 0, x, y) == TOOL_SPONGE) { tx = x; ty = y; break; }
+    CHECK(tx > 0.0f, "found the sponge tile in the toolbar");
+    int r = finger_flow(tx, ty, tx + 30.0f, ty, 0.1);           /* slide off the tile: not still */
+    CHECK(r == TOUCH_UI_NONE, "a sliding lift answers no toolbar tool");
+    CHECK(T.tool == TOOL_HAND, "the sliding lift did not pick up a tool");
+    CHECK(touch_ui_selected(&U) == 0, "the card stays up");
+}
+
+static void test_slide_lift_still_feeds(void) {
+    fresh();
+    const float top = tank_glass_top(120.0f);
+    int r = finger_flow(120.0f, top + 10.0f, 120.0f, top + 55.0f, 0.1);
+    CHECK(r == TOUCH_UI_FEED, "a sliding pull-down still feeds the tank");
+}
+
+static void test_knock_bypasses(void) {
+    fresh();
+    T.vis_used[0] = true;
+    T.fish[N_FISH_MAX].x = 100.0f; T.fish[N_FISH_MAX].y = 100.0f;
+    touch_ui_knock(&U, &T, 100.0f, 100.0f);
+    CHECK(touch_ui_selected(&U) == -1, "the knock never opens a visitor card");
+}
+
+static void test_octopus_body_card(void) {
+    fresh();
+    T.sd_unlocks |= SD_ITEM_OCTOPUS;
+    tank_octopus_place(&T);
+    float hx = 0.0f, hy = OCTO_FLOOR_Y;
+    for (float x = OCTO_XLO; x <= OCTO_XHI; x += 10.0f)
+        if (tank_octopus_hit(&T, x, hy)) { hx = x; break; }
+    CHECK(hx > 0.0f, "found the octopus body");
+    tap_at(hx, hy, true, true);
+    CHECK(touch_ui_selected(&U) == RENDER_CARD_OCTOPUS, "the octopus body opens its card");
+    tap_at(hx, hy, true, true);
+    CHECK(touch_ui_selected(&U) == -1, "tapping the octopus again closes its card");
+}
+
+static void test_chip_done_no_card(void) {
+    fresh();
+    T.tool = TOOL_SPONGE;
+    /* a point inside the chip's loose hit rect (render.c:12617) */
+    CHECK(render_tool_chip_hit(&T, 5.0f, 5.0f), "the chip hit test covers the top-left");
+    int r = touch_ui_card_button(&U, &T, 5.0f, 5.0f);
+    CHECK(r == TOUCH_UI_TOOL, "the chip DONE puts the tool back");
+    CHECK(T.tool == TOOL_HAND, "bare hands again");
+}
+
+/* THE TOUCH RULE W window: the opening tap's double within 0.2 s is spent,
+ * no matter how fast the keeper taps (touch_gate.h:68,75-79) */
+static void test_w_window_deport(void) {
+    fresh();
+    T.vis_used[0] = true;
+    T.fish[N_FISH_MAX].x = 100.0f; T.fish[N_FISH_MAX].y = 100.0f;
+    tap_at(100.0f, 100.0f, true, true);
+    CHECK(touch_ui_selected(&U) == N_FISH_MAX, "the visitor passport is up");
+    CHECK(render_passport_hit(120.0f, 330.0f) == PASSPORT_HIT_DEPORT, "the DEPORT button point");
+    /* the second press began 0.12 s after the card appeared: spent. Clock to the
+     * press moment first, so the press stamp reads the press time, not a leftover. */
+    touch_ui_clock(&U, 0.12);
+    touch_ui_begin(&U, &T, 120.0f, 330.0f);
+    touch_ui_end(&U, &T, 120.0f, 330.0f);
+    CHECK(!T.fish[N_FISH_MAX].deported, "the opening tap's double: DEPORT spent");
+    /* past the 0.2 s window: DEPORT acts */
+    touch_ui_clock(&U, 0.6);
+    touch_ui_begin(&U, &T, 120.0f, 330.0f);
+    touch_ui_end(&U, &T, 120.0f, 330.0f);
+    CHECK(T.fish[N_FISH_MAX].deported, "past the window: DEPORT sends the visitor home");
+}
+
+static void test_w_window_name(void) {
+    fresh();
+    place_seahorse();
+    tap_at(T.sh_x, T.sh_y, true, true);
+    CHECK(touch_ui_selected(&U) == RENDER_CARD_SEAHORSE, "the seahorse card is up");
+    int bx, by, bw, bh;
+    CHECK(render_crit_name_box(RENDER_CARD_SEAHORSE, &bx, &by, &bw, &bh), "the NAME box exists");
+    float nx = bx + bw / 2.0f, ny = by + bh / 2.0f;
+    touch_ui_clock(&U, 0.12);
+    touch_ui_begin(&U, &T, nx, ny);
+    touch_ui_end(&U, &T, nx, ny);
+    CHECK(!touch_ui_milestones_wanted(&U), "the opening tap's double: NAME spent");
+    touch_ui_clock(&U, 0.6);
+    touch_ui_begin(&U, &T, nx, ny);
+    touch_ui_end(&U, &T, nx, ny);
+    CHECK(touch_ui_milestones_wanted(&U), "past the window: NAME sets milestones wanted");
+}
+
+/* THE TOUCH RULE W window on SHELVE: the opening tap's double within 0.2 s is spent. */
+static void test_w_window_shelve(void) {
+    fresh();
+    place_snail();
+    tap_at(T.snail_x, T.snail_y, true, true);
+    CHECK(touch_ui_selected(&U) == RENDER_CARD_SNAIL, "the snail card is up");
+    int bx, by, bw, bh;
+    CHECK(render_crit_shelve_box(RENDER_CARD_SNAIL, &bx, &by, &bw, &bh), "the SHELVE box exists");
+    float sx = bx + bw / 2.0f, sy = by + bh / 2.0f;
+    touch_ui_clock(&U, 0.12);
+    touch_ui_begin(&U, &T, sx, sy);
+    int r1 = touch_ui_end(&U, &T, sx, sy);
+    CHECK(r1 == TOUCH_UI_NONE, "the opening tap's double: SHELVE spent");
+    touch_ui_clock(&U, 0.6);
+    touch_ui_begin(&U, &T, sx, sy);
+    int r2 = touch_ui_end(&U, &T, sx, sy);
+    CHECK(r2 == TOUCH_UI_SHELVE, "past the window: SHELVE arms");
+}
+
 int selftest_touch_ui(void) {
     fails = 0;
     test_feed_surface();
@@ -256,9 +459,23 @@ int selftest_touch_ui(void) {
     test_give_tile_modal();
     test_tick_auto_dismiss();
     test_slow_press_water_ignored();
+    test_finger_lifecycle();
+    test_hold_calm_boundaries();
+    test_decor_hold_boundaries();
+    test_feed_drag_boundaries();
+    test_slide_lift_no_card();
+    test_slide_lift_no_tool();
+    test_slide_lift_still_feeds();
+    test_knock_bypasses();
+    test_octopus_body_card();
+    test_chip_done_no_card();
+    test_w_window_deport();
+    test_w_window_name();
+    test_w_window_shelve();
     if (fails) { printf("touch-ui: %d check(s) FAILED\n", fails); return 1; }
     printf("touch-ui: feed, card dismiss, 38 px + snapshot, visitor, crab coin, snail/urchin/"
-           "seahorse/shrimp cards, crab scare, tool lock, GIVE modal, 10 s auto-dismiss: all passed\n");
+           "seahorse/shrimp cards, crab scare, tool lock, GIVE modal, 10 s auto-dismiss, synthetic "
+           "finger, hold/decor/feed-drag boundaries, still gate, knock bypass, octopus body, W window: all passed\n");
     return 0;
 }
 

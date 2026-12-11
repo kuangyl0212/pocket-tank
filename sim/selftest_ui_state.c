@@ -390,6 +390,92 @@ static int selftest_touch(void) {
     return fails - start;
 }
 
+/* The synthetic-finger verbs and the explicit card verb (Task F1). Press / drag /
+ * release keep the finger down between verbs; `tap` is one quick press+release;
+ * `knock` reaches the water only; `card` answers card buttons and reports a hit
+ * or `no_hit`; `tool` picks up / puts back a tool through the shared TOOL_* enum. */
+static int selftest_touch_verbs(void) {
+    int start = fails;
+    char resp[MAX_RESP], cmd[32];
+    int page, err;
+
+    /* --- tool verb: the shared TOOL_HAND / TOOL_SPONGE / TOOL_SCISSORS enum --- */
+    fresh_tank();
+    int rc = ui_state_dispatch(&T, "tool sponge", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_SPONGE, "tool sponge: sponge in hand");
+    rc = ui_state_dispatch(&T, "tool scissors", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_SCISSORS, "tool scissors: scissors in hand");
+    rc = ui_state_dispatch(&T, "tool hand", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_HAND, "tool hand: bare hands again");
+    rc = ui_state_dispatch(&T, "tool breed", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tool breed: bad_arg");
+    rc = ui_state_dispatch(&T, "tool", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tool with no operand: bad_arg");
+
+    /* --- `card` verb: a miss reports no_hit; a chip DONE reports a hit --- */
+    fresh_tank();
+    T.n_fish = 0;                                   /* no fish card owns the glass */
+    rc = ui_state_dispatch(&T, "card 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "card miss accepted");
+    long hit = 1;
+    CHECK(j_int(resp, "hit", &hit) && hit == 0, "card miss: hit=0");
+    char tok[32];
+    CHECK(j_str(resp, "r", tok, sizeof tok) && !strcmp(tok, "no_hit"), "card miss: r=no_hit");
+
+    T.tool = TOOL_SPONGE;
+    int cpx, cpy; pt_world_to_panel(5, 5, &cpx, &cpy);
+    snprintf(cmd, sizeof cmd, "card %d %d", cpx, cpy);
+    rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "card chip hit accepted");
+    CHECK(j_int(resp, "hit", &hit) && hit == 1, "card hit: hit=1");
+    long act = 0;
+    CHECK(j_int(resp, "act", &act) && act > 0, "card hit: carries an action code");
+    CHECK(T.tool == TOOL_HAND, "the chip DONE put the tool back");
+
+    /* --- knock reaches the water tap at the mapped point --- */
+    int ex, ey;
+    pt_panel_to_world(60, 60, &ex, &ey);
+    rc = ui_state_dispatch(&T, "knock 60 60", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && (int)T.tap_x == ex && (int)T.tap_y == ey, "knock lands at the mapped point");
+
+    /* --- press / drag / release lifecycle; a drag with no finger down is refused --- */
+    rc = ui_state_dispatch(&T, "press 100 100", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "press accepted");
+    rc = ui_state_dispatch(&T, "drag 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "drag accepted");
+    rc = ui_state_dispatch(&T, "release 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "release accepted");
+    rc = ui_state_dispatch(&T, "drag 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK, "drag with no finger down rejected");
+
+    /* --- a card up: tapping the fish opens it; the drag stroke stays off the
+     * water while the card owns the glass (the core holds the dismissal parity) --- */
+    fresh_tank();
+    T.n_fish = 1; T.fish[0].x = 120.0f; T.fish[0].y = 150.0f; T.fish[0].away = false;
+    int fpx, fpy; pt_world_to_panel(120, 150, &fpx, &fpy);
+    snprintf(cmd, sizeof cmd, "tap %d %d", fpx, fpy);
+    rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "tap on the fish accepted");
+    CHECK(ui_port_selected_card() == 0, "tap on the fish opens its card");
+    ui_state_dispatch(&T, "press 120 150", resp, sizeof resp, &page, &err);
+    ui_state_dispatch(&T, "drag 60 60", resp, sizeof resp, &page, &err);
+    CHECK(ui_port_selected_card() == 0, "drag with a card up keeps the card open");
+    ui_state_dispatch(&T, "release 60 60", resp, sizeof resp, &page, &err);
+
+    /* --- strict coordinate parse across the finger verbs --- */
+    const char *bad[][2] = {
+        {"tap 300 5", "tap out of range x"},  {"tap -1 5", "tap negative x"},
+        {"tap x 5", "tap non-numeric"},       {"tap 5", "tap missing y"},
+        {"card 240 5", "card out of range x"}, {"press 5", "press missing y"},
+        {"drag x y", "drag non-numeric"},     {"knock 5 300", "knock out of range y"},
+    };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        rc = ui_state_dispatch(&T, bad[k][0], resp, sizeof resp, &page, &err);
+        CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, bad[k][1]);
+    }
+    return fails - start;
+}
+
 static int selftest_extra(void) {
     int start = fails;
     char resp[MAX_RESP], buf[MAX_RESP];
@@ -498,6 +584,7 @@ int selftest_ui_state(void) {
     fails += selftest_extra();
     fails += selftest_name_utf8();
     fails += selftest_touch();
+    fails += selftest_touch_verbs();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

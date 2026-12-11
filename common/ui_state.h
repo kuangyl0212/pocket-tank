@@ -76,6 +76,25 @@ void ui_state_bind(tank_t *t);
  * Implemented per port (device: the touch-port seam; host: the sim twin). */
 bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y);
 
+/* The synthetic remote finger (`ui press` / `drag` / `release`): unlike the
+ * one-shot tap, the finger stays down between the verbs; every frame it streams
+ * to the engine the same way the panel's own chip does. `press` begins the
+ * finger, `drag` moves it, `release` classifies the lift and ends it.
+ * Coordinates are panel integers 0..239; false = off the glass. */
+bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y);
+bool ui_port_panel_drag(tank_t *t, int panel_x, int panel_y);
+bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y);
+/* `ui knock`: a straight water tap - feed / light burst / startle judged by
+ * tank_touch_tap; no card, fish or critter hit-test. */
+bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y);
+/* `ui card`: card buttons only. Returns a TOUCH_UI_* action code, or
+ * TOUCH_UI_NONE when nothing was hit. */
+int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y);
+/* `ui tool`: pick up / put back a tool. TOOL_HAND / TOOL_SPONGE / TOOL_SCISSORS. */
+bool ui_port_set_tool(tank_t *t, int tool);
+/* the card currently open (-1 none), for the evt ui state line. */
+int  ui_port_selected_card(void);
+
 /* `which` token in the reply framing: setup | shop | settings | card | tank. */
 const char *ui_page_name(int which);
 /* stable error token: bad_cmd | bad_arg | short | not_owned | busy | big. */

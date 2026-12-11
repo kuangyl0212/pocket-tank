@@ -447,7 +447,7 @@ companion-ui-test:
 # a -DUI_STATE_STANDALONE_MAIN main runs the page snapshots, buy/reject and
 # settings round-trips, name passthrough and the <= 2 KB size gate.
 UI_STATE_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
-UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c \
+UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c ../common/touch_ui.c \
 	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
 	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
 	../common/gift.c ../common/sdgift.c ../common/swap.c ../common/shelf.c \

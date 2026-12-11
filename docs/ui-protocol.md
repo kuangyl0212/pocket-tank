@@ -54,6 +54,36 @@ Responses after `feed` / `clean` target the live tank: `UI|tank|{}`.
 | `ui clean`                                | wipe the algae film off the glass               | `tank`    |
 | `ui touch <x> <y>`                        | tap the tank view at panel point, 0..239 each   | `tank`    |
 
+### Remote finger verbs
+
+These drive the phone-side synthetic finger through the same semantic core the
+board's own panel port feeds. Coordinates are panel integers 0..239; a
+non-numeric, missing or out-of-range pair replies `UI|err|bad_arg`.
+
+| Command                    | Effect                                                                  | Refreshes |
+|----------------------------|-------------------------------------------------------------------------|-----------|
+| `ui press <x> <y>`         | finger down at the point; records the press-time snapshot              | `tank`    |
+| `ui drag <x> <y>`          | move the held finger; the stroke streams to the engine each frame      | `tank`    |
+| `ui release <x> <y>`       | classify the lift (hold / decor / feed-drag / tap) and end the finger  | `tank`    |
+| `ui tap <x> <y>`           | one quick press + release through the full chain                        | `tank`    |
+| `ui knock <x> <y>`         | straight water tap; cards, fish and critters are never hit-tested      | `tank`    |
+| `ui card <x> <y>`          | card buttons only; see reply shape below                                 | `tank`    |
+| `ui tool hand\|sponge\|scissors` | pick up / put back a tool (`breed` is `bad_arg`)                  | `tank`    |
+
+`ui drag` / `ui release` with no finger currently down are rejected
+(`bad_arg`); an off-glass point likewise. While a card is open the drag stroke
+never reaches the water.
+
+`ui card <x> <y>` routes the point to the card-button chain only. Reply:
+
+- hit:   `{"hit":1,"act":<code>}` — `code` is one of the `TOUCH_UI_*` action
+  codes in `common/touch_ui.h`
+- miss:  `{"hit":0,"r":"no_hit"}`
+
+This operand count disambiguates from the snapshot query: `ui card <slot>`
+(one integer) returns the fish-card snapshot; `ui card <x> <y>` (two integers)
+runs the button verb.
+
 ### `set` keys and values
 
 | `key`      | `value`            | Effect                         |
