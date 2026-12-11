@@ -78,6 +78,9 @@ static void test_sound(int *fails) {
     /* pitch <= 0 回落 256；gain < 0 回落 256；gain == 0 原样写 */
     n = ble_event_sound(b, sizeof b, "plop", 0, -1, false);
     CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"plop\",\"p\":256,\"g\":256}\n") == 0, "plop fallback line");
+    /* gain == 0 不回落，原样写出 g:0 */
+    n = ble_event_sound(b, sizeof b, "feed", 256, 0, false);
+    CHECK(strcmp(b, "{\"e\":\"snd\",\"n\":\"feed\",\"p\":256,\"g\":0}\n") == 0, "zero-gain line");
     /* cap 不够：返回 0 且 buf[0] == 0 */
     b[0] = 'x';
     n = ble_event_sound(b, 20, "bubbles_loop", 256, 81, false);
