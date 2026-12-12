@@ -123,8 +123,8 @@ static int  s_state = ST_LISTEN;
 static bool s_active;
 static bool s_close_req;
 /* Deferred power-save request: the Wi-Fi driver call must not run inside the
- * AUTH/reply path (see service_ps). PS_NONE is kept for the whole radio
- * lifetime; a drop does not restore sleep. */
+ * AUTH/reply path (see service_ps). The loop services it once per transition.
+ * PS_NONE is kept for the whole radio lifetime; a drop does not restore sleep. */
 static bool s_ps_none_req;
 static bool s_started;
 static bool s_failed;
@@ -132,6 +132,7 @@ static TaskHandle_t s_task;
 static int64_t s_state_us;
 static int64_t s_last_ping_us;
 static int64_t s_last_gate_ms;
+static int64_t s_dbg_last_ms;   /* temp diagnostic: 500 ms status cadence */
 static char  s_token[33];
 static bool  s_token_loaded;
 
@@ -284,7 +285,13 @@ static int send_frame(int fd, uint8_t type, const uint8_t *pay, uint16_t len) {
 }
 
 static void drop_client_locked(void) {
-    if (s_client >= 0) { close(s_client); s_client = -1; }
+    if (s_client >= 0) {
+        /* shutdown first so the peer sees FIN/RST instead of a half-open
+         * socket: a bare close on this link can leave the peer hanging. */
+        shutdown(s_client, SHUT_RDWR);
+        close(s_client);
+        s_client = -1;
+    }
     s_state = ST_LISTEN;
     s_active = false;
     s_close_req = false;
@@ -435,6 +442,7 @@ static int open_listen(void) {
         close(fd);
         return -1;
     }
+    if (set_nonblock(fd) < 0) { close(fd); return -1; }   /* accept() drains to EAGAIN */
     return fd;
 }
 
@@ -480,37 +488,56 @@ static void remote_task(void *arg) {
         if (s_client >= 0) {
             FD_SET(s_client, &rs);
             if (tx_pending || snap_pending) FD_SET(s_client, &ws);
-            maxfd = s_client;
+            if (s_client > maxfd) maxfd = s_client;
         }
+        /* temp diagnostic: capture the pre-select membership before select()
+         * may touch the sets; logged on the 500 ms cadence below. */
+        int dbg_maxfd = maxfd;
+        int dbg_lfd_in = FD_ISSET(s_listen, &rs);
+        int dbg_cfd_in = s_client >= 0 ? FD_ISSET(s_client, &rs) : 0;
+        int dbg_cfd_wr = s_client >= 0 ? FD_ISSET(s_client, &ws) : 0;
         struct timeval tv = { .tv_sec = 0, .tv_usec = (snap_pending ? SELECT_SNAP_MS : SELECT_IDLE_MS) * 1000 };
         int sel = select(maxfd + 1, &rs, &ws, NULL, &tv);
-        if (sel < 0) { vTaskDelay(1); continue; }
+        if (sel < 0) {
+            ESP_LOGI(TAG, "remote: select errno=%d", errno);
+            vTaskDelay(1); continue;
+        }
+        if (now_ms - s_dbg_last_ms >= 500) {
+            s_dbg_last_ms = now_ms;
+            ESP_LOGI(TAG, "remote: st=%d rx=%zu sel=%d tx=%d snap=%d lfd=%d cfd=%d",
+                     s_state, s_rx_len, sel, s_tx_count, snap_pending, s_listen, s_client);
+            ESP_LOGI(TAG, "remote: select pre maxfd=%d lfd_in=%d cfd_in=%d cfd_wr=%d",
+                     dbg_maxfd, dbg_lfd_in, dbg_cfd_in, dbg_cfd_wr);
+        }
 
         if (FD_ISSET(s_listen, &rs)) {
-            int c = accept(s_listen, NULL, NULL);
-            if (c >= 0) {
-                if (s_client >= 0) { close(c); }               /* one client; reject the second */
-                else {
-                    if (set_nonblock(c) < 0) { close(c); }
-                    else {
-                        int one = 1;
-                        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-                        s_client = c;
-                        s_state_us = esp_timer_get_time();
-                        char hello[96];
-                        int hl = snprintf(hello, sizeof hello,
-                                          "{\"v\":1,\"name\":\"PocketReef\",\"port\":%d}",
-                                          CONFIG_POCKET_TANK_REMOTE_PORT);
-                        if (send_frame(s_client, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl) < 0) {
-                            close(s_client);
-                            s_client = -1;
-                            s_state = ST_LISTEN;
-                        } else {
-                            s_state = ST_WAIT_AUTH;
-                            s_last_ping_us = esp_timer_get_time();
-                        }
-                    }
+            for (;;) {
+                int c = accept(s_listen, NULL, NULL);
+                if (c < 0) {
+                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+                        ESP_LOGI(TAG, "remote: accept errno=%d", errno);  /* temp diagnostic */
+                    break;
                 }
+                ESP_LOGI(TAG, "remote: accept c=%d", c);   /* temp diagnostic */
+                /* Later client takes the slot: a stale half-open link must not
+                 * block a fresh connection. Drop the old fd and its buffers. */
+                if (s_client >= 0) close_client();
+                int nb = set_nonblock(c);
+                ESP_LOGI(TAG, "remote: accept c=%d nonblock=%d", c, nb);  /* temp diagnostic */
+                if (nb < 0) { close(c); continue; }
+                int one = 1;
+                setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                s_client = c;
+                s_state_us = esp_timer_get_time();
+                char hello[96];
+                int hl = snprintf(hello, sizeof hello,
+                                  "{\"v\":1,\"name\":\"PocketReef\",\"port\":%d}",
+                                  CONFIG_POCKET_TANK_REMOTE_PORT);
+                int hrc = send_frame(s_client, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl);
+                ESP_LOGI(TAG, "remote: hello send rc=%d", hrc);  /* temp diagnostic */
+                if (hrc < 0) { close_client(); continue; }
+                s_state = ST_WAIT_AUTH;
+                s_last_ping_us = esp_timer_get_time();
             }
         }
 
@@ -538,6 +565,8 @@ static void remote_task(void *arg) {
 
         if (FD_ISSET(s_client, &rs)) {
             int r = recv(s_client, (char *)s_rx_tmp, sizeof s_rx_tmp, 0);
+            ESP_LOGI(TAG, "remote: recv r=%d errno=%d cfd_rs=%d",
+                     r, errno, (int)FD_ISSET(s_client, &rs));   /* temp diagnostic */
             if (r == 0) { close_client(); continue; }
             if (r < 0) {
                 if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { close_client(); continue; }
