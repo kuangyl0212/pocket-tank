@@ -9,20 +9,37 @@
  *   - the `remote` task owns the socket, parses frames and feeds the command
  *     ring; it never touches tank_t;
  *   - the tank task drains the command ring, posts snapshot frames to the
- *     one-slot mailbox and pushes reply lines to the TX ring;
+ *     double-buffer mailbox and pushes reply lines to the TX ring;
  *   - the socket is closed only by the remote task; net_remote_disconnect()
  *     just sets a flag.
  *
- * RAM gates: start refused below START_MIN_FREE internal bytes; a connected
- * client is dropped below RUN_MIN_FREE. TX text ring and the snapshot mailbox
- * live in PSRAM, falling back to internal RAM; a buffer failure keeps the
- * transport off rather than starving the tank.
+ * Hard rules (the 79e57b5 bench failures, fixed here):
+ *   - the client fd is non-blocking and lives in the select() read/write
+ *     sets; recv() never blocks the task, so close requests and AUTH/PING
+ *     timeouts still run while a client is silent;
+ *   - every dead-client path (recv 0, recv error, AUTH failure, AUTH/PING
+ *     timeout, send failure) calls close_client() and resets s_client=-1, so
+ *     the next connection gets a fresh HELLO;
+ *   - send_all() waits on select-writable (or yields) on EAGAIN, never busy
+ *     spins; a send error marks the connection dead;
+ *   - the snapshot mailbox swaps slot/length under the lock only; the PSRAM
+ *     memcpy happens outside the critical section (tank task writes the
+ *     spare, remote task copies out to a PSRAM staging slot before sending).
+ *
+ * RAM gates (measured on the 79e57b5 wifi image: app_main done internal heap
+ * 17 KB free / largest 10 KB; running internal ~14 KB; NO_RADIO image 152 KB):
+ * START_MIN_FREE keeps a wide boot margin, RUN_MIN_FREE drops a client that
+ * pushes internal RAM below the floor. TX ring and both snapshot mailbox
+ * slots live in PSRAM, falling back to internal RAM; any buffer failure
+ * keeps the transport off rather than starving the tank.
  */
 #include "net_remote.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "sdkconfig.h"
 #include "esp_log.h"
@@ -56,8 +73,8 @@
 #define PING_TIMEOUT_MS       15000
 #define SELECT_SNAP_MS        20     /* a pending snapshot: drain it fast, not 200 ms */
 #define SELECT_IDLE_MS        200
-#define START_MIN_FREE        7500  /* internal bytes needed to start the listener */
-#define RUN_MIN_FREE          4096   /* below this a connected client is dropped */
+#define START_MIN_FREE        6144   /* internal bytes needed to start the listener */
+#define RUN_MIN_FREE          3072   /* below this a connected client is dropped */
 #define RETRY_GATE_MS         30000
 #define REMOTE_STACK          3072
 #define REMOTE_PRIO           4
@@ -65,7 +82,14 @@
 
 #define TX_SLOTS 2
 #define TX_CAP   2176                 /* one UI response (<= UI_RESP_CAP 2048) fits a slot */
-#define SNAP_CAP 8192
+#define SNAP_CAP TANK_SNAPSHOT_FRAME_CAP
+/* Incoming frames are AUTH(32) / LINE(<= REMOTE_LINE_CAP) / PING(0): the RX
+ * accumulator never holds a snapshot, so it stays small in internal RAM. */
+#define RX_CAP   (REMOTE_LINE_CAP + 3)
+#define RX_SCRATCH 256
+/* send_all waits this long for the socket to become writable; that deadline
+ * is per frame, not per byte. */
+#define SEND_WAIT_MS 200
 
 static const char *TAG = "net_remote";
 
@@ -80,9 +104,15 @@ static char  *s_tx[TX_SLOTS];
 static int    s_tx_len[TX_SLOTS];
 static int    s_tx_head, s_tx_count;
 
-static uint8_t *s_snap;
-static size_t   s_snap_len;
+/* Double-buffer snapshot mailbox. s_snap_idx names the slot the remote task
+ * may read; the tank task always fills the spare, then swaps under the lock. */
+static uint8_t *s_snap[2];
+static size_t   s_snap_len[2];
+static int      s_snap_idx;
 static bool     s_snap_pending;
+/* Remote-task staging: a PSRAM copy of the pending frame, so the mailbox
+ * slot can keep rotating while this frame is on the wire. */
+static uint8_t *s_snap_tx;
 
 static ble_tank_frame_t s_frame;
 
@@ -102,9 +132,9 @@ static char  s_token[33];
 static bool  s_token_loaded;
 
 /* RX accumulation (remote task only, guarded by s_mux) */
-static uint8_t s_rx[SNAP_CAP + 16];
+static uint8_t s_rx[RX_CAP + 16];
 static size_t  s_rx_len;
-static uint8_t s_rx_tmp[2048];   /* recv scratch: the remote task is a single instance */
+static uint8_t s_rx_tmp[RX_SCRATCH];
 
 /* ---- token (NVS "tank" / "rtoken"; never logged except the `link token` reply) ---- */
 static void token_regenerate(void) {
@@ -173,11 +203,19 @@ bool net_remote_take_line(char *out, int cap) {
 }
 
 void net_remote_post_snapshot(const uint8_t *frame, size_t n) {
-    if (!s_snap || !frame) return;
-    size_t copy = n < SNAP_CAP ? n : SNAP_CAP;
+    /* No large memcpy under the lock: pick the spare slot, copy into it
+     * outside the critical section, then swap the mailbox pointer/len under
+     * the lock. The remote task only ever reads the other slot. */
+    if (!s_snap[0] || !s_snap[1] || !frame) return;
+    int spare;
     portENTER_CRITICAL(&s_mux);
-    memcpy(s_snap, frame, copy);
-    s_snap_len = copy;
+    spare = 1 - s_snap_idx;
+    portEXIT_CRITICAL(&s_mux);
+    size_t copy = n < SNAP_CAP ? n : SNAP_CAP;
+    memcpy(s_snap[spare], frame, copy);
+    portENTER_CRITICAL(&s_mux);
+    s_snap_len[spare] = copy;
+    s_snap_idx = spare;
     s_snap_pending = true;
     portEXIT_CRITICAL(&s_mux);
 }
@@ -193,23 +231,40 @@ void net_remote_poll(tank_t *t) {
     if (!ble_tank_frame_offer(&s_frame, t)) return;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if (!ble_tank_frame_due(&s_frame, now, REMOTE_TANK_PERIOD_MS)) return;
-    static uint8_t frame[TANK_SNAPSHOT_FRAME_CAP];
+    int spare;
+    portENTER_CRITICAL(&s_mux);
+    spare = 1 - s_snap_idx;
+    portEXIT_CRITICAL(&s_mux);
     size_t flen = 0;
-    if (ble_tank_frame_take(&s_frame, frame, sizeof frame, &flen))
-        net_remote_post_snapshot(frame, flen);
+    if (ble_tank_frame_take(&s_frame, s_snap[spare], SNAP_CAP, &flen)) {
+        portENTER_CRITICAL(&s_mux);
+        s_snap_len[spare] = flen;
+        s_snap_idx = spare;
+        s_snap_pending = true;
+        portEXIT_CRITICAL(&s_mux);
+    }
 }
 
 /* ---- remote task side: socket, framing, state machine ---- */
 
+/* Non-blocking write. On EAGAIN/EWOULDBLOCK/EINTR wait for writable through
+ * select() (a 200 ms deadline per frame) instead of spinning; any other
+ * write error, or a writable wait that times out, returns -1: the caller
+ * treats the connection as dead. */
 static int send_all(int fd, const uint8_t *buf, size_t n) {
     size_t off = 0;
     while (off < n) {
         int r = send(fd, (const char *)buf + off, (int)(n - off), 0);
-        if (r < 0) {
-            if (errno == EAGAIN || errno == EINTR) continue;
-            return -1;
+        if (r >= 0) { off += (size_t)r; continue; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            fd_set ws;
+            FD_ZERO(&ws);
+            FD_SET(fd, &ws);
+            struct timeval wtv = { .tv_sec = 0, .tv_usec = SEND_WAIT_MS * 1000 };
+            if (select(fd + 1, NULL, &ws, NULL, &wtv) <= 0) return -1;
+            continue;
         }
-        off += (size_t)r;
+        return -1;
     }
     return 0;
 }
@@ -230,6 +285,12 @@ static void drop_client_locked(void) {
     s_active = false;
     s_close_req = false;
     s_rx_len = 0;
+    /* Drop anything queued for the dead session: a reconnect must not see a
+     * previous reply line or snapshot frame. */
+    s_tx_head = 0;
+    s_tx_count = 0;
+    s_snap_pending = false;
+    remote_lines_init(&s_lines);
 }
 
 static void close_client(void) {
@@ -239,30 +300,52 @@ static void close_client(void) {
     portEXIT_CRITICAL(&s_mux);
 }
 
-/* Drain the TX ring and the pending snapshot into the client (remote task). */
-static void drain_tx(int fd) {
+/* Drain the TX ring into the client (remote task). Returns false when the
+ * connection died on a send; close_client has already run. */
+static bool drain_tx(int fd) {
     for (;;) {
         portENTER_CRITICAL(&s_mux);
-        if (s_tx_count == 0) { portEXIT_CRITICAL(&s_mux); break; }
+        if (s_tx_count == 0) { portEXIT_CRITICAL(&s_mux); return true; }
         int slot = s_tx_head;
         char *line = s_tx[slot];
         int len = s_tx_len[slot];
         s_tx_head = (s_tx_head + 1) % TX_SLOTS;
         s_tx_count--;
         portEXIT_CRITICAL(&s_mux);
-        send_frame(fd, RT_LINE, (const uint8_t *)line, (uint16_t)len);
+        if (send_frame(fd, RT_LINE, (const uint8_t *)line, (uint16_t)len) < 0) {
+            close_client();
+            return false;
+        }
+    }
+}
+
+/* Drain the pending snapshot mailbox (remote task). The frame is copied to
+ * the PSRAM staging slot before the mailbox slot can rotate again. */
+static void drain_snapshot(int fd) {
+    int idx;
+    size_t len;
+    portENTER_CRITICAL(&s_mux);
+    if (!s_snap_pending) { portEXIT_CRITICAL(&s_mux); return; }
+    idx = s_snap_idx;
+    len = s_snap_len[idx];
+    portEXIT_CRITICAL(&s_mux);
+    if (!s_snap_tx) return;
+    memcpy(s_snap_tx, s_snap[idx], len);   /* PSRAM -> PSRAM, outside the lock */
+    if (send_frame(fd, RT_SNAPSHOT, s_snap_tx, (uint16_t)len) < 0) {
+        close_client();
+        return;
     }
     portENTER_CRITICAL(&s_mux);
-    if (s_snap_pending) {
-        send_frame(fd, RT_SNAPSHOT, s_snap, (uint16_t)s_snap_len);
-        s_snap_pending = false;
-    }
+    s_snap_pending = false;
     portEXIT_CRITICAL(&s_mux);
 }
 
 static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
     if (type == RT_PING) {
-        if (s_client >= 0) send_frame(s_client, RT_PONG, NULL, 0);
+        if (s_client >= 0 && send_frame(s_client, RT_PONG, NULL, 0) < 0) {
+            close_client();
+            return;
+        }
         s_last_ping_us = esp_timer_get_time();
         return;
     }
@@ -277,9 +360,10 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             s_last_ping_us = esp_timer_get_time();
             esp_wifi_set_ps(WIFI_PS_NONE);
             const char *ok = "{\"ok\":1}";
-            send_frame(s_client, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok));
+            if (send_frame(s_client, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok)) < 0)
+                close_client();
         } else {
-            s_close_req = true;   // the remote task closes on a bad AUTH
+            close_client();   /* bad AUTH: drop the client, free the slot for the next */
         }
         return;
     }
@@ -287,7 +371,9 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
         remote_lines_feed(&s_lines, pay, len);
 }
 
-/* Parse complete frames out of s_rx; stage them, then handle outside the lock. */
+/* Parse complete frames out of s_rx; stage them, then handle outside the lock.
+ * The critical section only moves small staged bytes and the accumulator tail;
+ * no PSRAM or snapshot copy runs here. */
 static void parse_rx(void) {
 #define STAGE_MAX 4
     static struct { uint8_t type; uint16_t len; uint8_t pay[REMOTE_LINE_CAP]; } stage[STAGE_MAX];
@@ -313,13 +399,17 @@ static void parse_rx(void) {
 #undef STAGE_MAX
 }
 
+static int set_nonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
 static int open_listen(void) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct timeval tv = { .tv_sec = 0, .tv_usec = 200000 };   /* SO_SNDTIMEO 200 ms */
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     struct sockaddr_in a = { 0 };
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -357,58 +447,81 @@ static void remote_task(void *arg) {
             ESP_LOGI(TAG, "remote: listening on %s:%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
         }
 
-        fd_set rs;
+        bool tx_pending, snap_pending;
+        portENTER_CRITICAL(&s_mux);
+        tx_pending = s_tx_count > 0;
+        snap_pending = s_snap_pending;
+        portEXIT_CRITICAL(&s_mux);
+
+        fd_set rs, ws;
         FD_ZERO(&rs);
+        FD_ZERO(&ws);
         FD_SET(s_listen, &rs);
-        bool snap_pending;
-        portENTER_CRITICAL(&s_mux); snap_pending = s_snap_pending; portEXIT_CRITICAL(&s_mux);
+        int maxfd = s_listen;
+        if (s_client >= 0) {
+            FD_SET(s_client, &rs);
+            if (tx_pending || snap_pending) FD_SET(s_client, &ws);
+            maxfd = s_client;
+        }
         struct timeval tv = { .tv_sec = 0, .tv_usec = (snap_pending ? SELECT_SNAP_MS : SELECT_IDLE_MS) * 1000 };
-        int sel = select(s_listen + 1, &rs, NULL, NULL, &tv);
-        if (sel > 0 && FD_ISSET(s_listen, &rs)) {
+        int sel = select(maxfd + 1, &rs, &ws, NULL, &tv);
+        if (sel < 0) { vTaskDelay(1); continue; }
+
+        if (FD_ISSET(s_listen, &rs)) {
             int c = accept(s_listen, NULL, NULL);
             if (c >= 0) {
                 if (s_client >= 0) { close(c); }               /* one client; reject the second */
                 else {
-                    s_client = c;
-                    int one = 1;
-                    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-                    s_state_us = esp_timer_get_time();
-                    char hello[96];
-                    int hl = snprintf(hello, sizeof hello,
-                                      "{\"v\":1,\"name\":\"PocketReef\",\"port\":%d}",
-                                      CONFIG_POCKET_TANK_REMOTE_PORT);
-                    send_frame(s_client, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl);
-                    s_state = ST_WAIT_AUTH;
-                    s_last_ping_us = esp_timer_get_time();
+                    if (set_nonblock(c) < 0) { close(c); }
+                    else {
+                        int one = 1;
+                        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                        s_client = c;
+                        s_state_us = esp_timer_get_time();
+                        char hello[96];
+                        int hl = snprintf(hello, sizeof hello,
+                                          "{\"v\":1,\"name\":\"PocketReef\",\"port\":%d}",
+                                          CONFIG_POCKET_TANK_REMOTE_PORT);
+                        if (send_frame(s_client, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl) < 0) {
+                            close(s_client);
+                            s_client = -1;
+                            s_state = ST_LISTEN;
+                        } else {
+                            s_state = ST_WAIT_AUTH;
+                            s_last_ping_us = esp_timer_get_time();
+                        }
+                    }
                 }
             }
         }
 
-        if (s_client >= 0) {
-            if (now_ms - s_last_gate_ms >= RETRY_GATE_MS) {
-                s_last_gate_ms = now_ms;
-                if (net_port_internal_free() < RUN_MIN_FREE) {
-                    ESP_LOGW(TAG, "remote: low RAM %d < %d, dropping client",
-                             net_port_internal_free(), RUN_MIN_FREE);
-                    net_remote_disconnect();
-                }
-            }
-            if (s_close_req) { close_client(); continue; }
+        if (s_client < 0) continue;
 
-            int64_t now_us = esp_timer_get_time();
-            if (s_state == ST_WAIT_AUTH && now_us - s_state_us > AUTH_TIMEOUT_MS * 1000) {
-                close_client();
-                continue;
+        if (now_ms - s_last_gate_ms >= RETRY_GATE_MS) {
+            s_last_gate_ms = now_ms;
+            if (net_port_internal_free() < RUN_MIN_FREE) {
+                ESP_LOGW(TAG, "remote: low RAM %d < %d, dropping client",
+                         net_port_internal_free(), RUN_MIN_FREE);
+                net_remote_disconnect();
             }
-            if (s_state == ST_READY && now_us - s_last_ping_us > PING_TIMEOUT_MS * 1000) {
-                close_client();
-                continue;
-            }
+        }
+        if (s_close_req) { close_client(); continue; }
 
+        int64_t now_us = esp_timer_get_time();
+        if (s_state == ST_WAIT_AUTH && now_us - s_state_us > AUTH_TIMEOUT_MS * 1000) {
+            close_client();
+            continue;
+        }
+        if (s_state == ST_READY && now_us - s_last_ping_us > PING_TIMEOUT_MS * 1000) {
+            close_client();
+            continue;
+        }
+
+        if (FD_ISSET(s_client, &rs)) {
             int r = recv(s_client, (char *)s_rx_tmp, sizeof s_rx_tmp, 0);
             if (r == 0) { close_client(); continue; }
             if (r < 0) {
-                if (errno != EAGAIN && errno != EINTR) { close_client(); continue; }
+                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { close_client(); continue; }
             } else {
                 portENTER_CRITICAL(&s_mux);
                 if ((size_t)r <= sizeof s_rx - s_rx_len) {
@@ -418,8 +531,12 @@ static void remote_task(void *arg) {
                 portEXIT_CRITICAL(&s_mux);
                 parse_rx();
             }
-            drain_tx(s_client);
         }
+        if (s_client < 0) continue;
+
+        if (!drain_tx(s_client)) continue;
+        if (s_client < 0) continue;
+        drain_snapshot(s_client);
     }
 }
 
@@ -427,13 +544,17 @@ void net_remote_start(void) {
     if (s_started || s_failed) return;
     s_started = true;
 
-    s_snap = heap_caps_malloc(SNAP_CAP, MALLOC_CAP_SPIRAM);
-    if (!s_snap) s_snap = malloc(SNAP_CAP);
+    s_snap[0] = heap_caps_malloc(SNAP_CAP, MALLOC_CAP_SPIRAM);
+    if (!s_snap[0]) s_snap[0] = malloc(SNAP_CAP);
+    s_snap[1] = heap_caps_malloc(SNAP_CAP, MALLOC_CAP_SPIRAM);
+    if (!s_snap[1]) s_snap[1] = malloc(SNAP_CAP);
+    s_snap_tx = heap_caps_malloc(SNAP_CAP, MALLOC_CAP_SPIRAM);
+    if (!s_snap_tx) s_snap_tx = malloc(SNAP_CAP);
     for (int i = 0; i < TX_SLOTS; i++) {
         s_tx[i] = heap_caps_malloc(TX_CAP, MALLOC_CAP_SPIRAM);
         if (!s_tx[i]) s_tx[i] = malloc(TX_CAP);
     }
-    if (!s_snap || !s_tx[0] || !s_tx[1]) {
+    if (!s_snap[0] || !s_snap[1] || !s_snap_tx || !s_tx[0] || !s_tx[1]) {
         s_failed = true;
         ESP_LOGW(TAG, "remote: buffer alloc failed, transport off");
         return;
