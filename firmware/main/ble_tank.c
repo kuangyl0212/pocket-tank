@@ -1,10 +1,9 @@
 /* ble_tank.c — the companion app's TANK characteristic (Task 3; ble_tank.h).
  *
- * Threading: the offer and the poll both run on the tank task; the critical
- * section guards the one pending slot against any future caller on another
- * task. The poll copies the slot under the lock, then encodes from that copy
- * unlocked, so the lock protects the whole slot read. The live tank_t itself
- * never crosses this boundary: main.c offers a snapshot under the tank loop.
+ * Threading: the offer and the poll both run on the tank task. The encoded
+ * frame slot lives in ble_tank_frame.c; this transport only drains those bytes
+ * into chunked BLE notifies. The live tank_t itself never crosses this boundary:
+ * main.c offers a snapshot under the tank loop.
  */
 #include "ble_tank.h"
 
@@ -18,7 +17,7 @@
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
 
-#include "ble_tank_sched.h"
+#include "ble_tank_frame.h"
 #include "tank_snapshot.h"
 
 /* THE WIRE ABI (2026-12-09): the snapshot is a raw tank_t, shared with the
@@ -36,28 +35,21 @@ _Static_assert(offsetof(fish_t, heading) == 24, "fish_t.heading offset");
 
 static const char *TAG = "tank";
 
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static tank_t s_slot;              /* the one pending snapshot (latest-wins) */
-static tank_t s_snap;              /* drained copy, encoded outside the lock */
-static bool s_have;
+static ble_tank_frame_t s_frame;  /* the shared encoded frame (Task 8) */
 
-static ble_tank_clock_t s_clk;    /* the 4 Hz throttle (Task 6) */
 static uint32_t s_ok_frames;       /* frames notified in this stat window */
 static uint32_t s_drop_frames;     /* frames dropped in this stat window */
-static uint32_t s_stat_last_ms;    /* 0 = no window stamped yet */
+static uint32_t s_stat_last_ms;     /* 0 = no window stamped yet */
 
-/* V2: header + one raw tank_t. Sized from the shared frame cap so the static
- * buffer can never be smaller than the encoder's capacity check. */
-static uint8_t s_frame[TANK_SNAPSHOT_FRAME_CAP];
 static uint8_t s_chunk[TANK_CHUNK_HEAD + TANK_CHUNK_PAYLOAD_MAX];
 
 static void chunk_put_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 
 void ble_tank_offer(const tank_t *t) {
-    portENTER_CRITICAL(&s_mux);
-    memcpy(&s_slot, t, sizeof s_slot);
-    s_have = true;
-    portEXIT_CRITICAL(&s_mux);
+    if (!ble_tank_frame_offer(&s_frame, t)) {
+        s_drop_frames++;
+        ESP_LOGW(TAG, "tank snapshot encode failed");
+    }
 }
 
 /* One wire chunk: 0x54 0x4B, id/seq/total u16 LE, then <= payload bytes.
@@ -102,29 +94,13 @@ static void frame_stat_log(uint32_t now_ms) {
 
 void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool subscribed) {
     if (!subscribed || conn == BLE_HS_CONN_HANDLE_NONE) return;
-    if (!ble_tank_sched_due(&s_clk, now_ms, TANK_NOTIFY_PERIOD_MS)) return;   /* 4 Hz throttle (wrap-safe) */
+    if (!ble_tank_frame_due(&s_frame, now_ms, TANK_NOTIFY_PERIOD_MS)) return;   /* 4 Hz throttle (wrap-safe) */
 
-    /* Drain the one pending slot under the lock into a private copy; encode
-     * from that copy unlocked. The critical section therefore protects every
-     * read of the shared slot even if a future caller offers from another task. */
-    bool have;
-    portENTER_CRITICAL(&s_mux);
-    have = s_have;
-    if (have) memcpy(&s_snap, &s_slot, sizeof s_snap);
-    portEXIT_CRITICAL(&s_mux);
-    if (!have) return;
-
-    size_t frame_len = tank_snapshot_encode(&s_snap, s_frame, sizeof s_frame);
-    if (!frame_len) {
-        s_drop_frames++;
-        ESP_LOGW(TAG, "tank snapshot encode failed");
-        frame_stat_log(now_ms);
-        return;
-    }
-
-    portENTER_CRITICAL(&s_mux);
-    s_have = false;
-    portEXIT_CRITICAL(&s_mux);
+    /* Drain the one pending frame; take copies the encoded bytes out and clears
+     * the have bit. */
+    static uint8_t frame[TANK_SNAPSHOT_FRAME_CAP];
+    size_t frame_len;
+    if (!ble_tank_frame_take(&s_frame, frame, sizeof frame, &frame_len)) return;
 
     /* Payload size follows the negotiated ATT MTU: a notify carries at most
      * (mtu - 3) bytes on the wire, minus the 8-byte chunk header. The 240 B
@@ -141,7 +117,7 @@ void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool sub
         size_t off = (size_t)seq * (size_t)payload;
         int pay = (int)(frame_len - off);
         if (pay > payload) pay = payload;
-        if (!send_chunk(conn, chr_handle, seq, total, s_frame + off, pay)) {
+        if (!send_chunk(conn, chr_handle, seq, total, frame + off, pay)) {
             ESP_LOGW(TAG, "tank snapshot notify failed at seq %u/%u", seq, total);
             sent = false;
             break;   /* drop this frame: latest-wins, the next offer overwrites */
