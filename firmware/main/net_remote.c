@@ -46,7 +46,6 @@
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
-#include "esp_wifi.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -122,10 +121,6 @@ enum { ST_LISTEN, ST_HELLO, ST_WAIT_AUTH, ST_READY };
 static int  s_state = ST_LISTEN;
 static bool s_active;
 static bool s_close_req;
-/* Deferred power-save request: the Wi-Fi driver call must not run inside the
- * AUTH/reply path (see service_ps). The loop services it once per transition.
- * PS_NONE is kept for the whole radio lifetime; a drop does not restore sleep. */
-static bool s_ps_none_req;
 static bool s_started;
 static bool s_failed;
 static TaskHandle_t s_task;
@@ -310,16 +305,6 @@ static void close_client(void) {
     portEXIT_CRITICAL(&s_mux);
 }
 
-/* Service the deferred PS_NONE request once per transition. A driver failure
- * only WARNs and keeps the current PS type; this must never hold the link. */
-static void service_ps(void) {
-    if (s_ps_none_req) {
-        s_ps_none_req = false;
-        if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
-            ESP_LOGW(TAG, "remote: set PS_NONE failed, keep current PS");
-    }
-}
-
 /* Drain the TX ring into the client (remote task). Returns false when the
  * connection died on a send; close_client has already run. */
 static bool drain_tx(int fd) {
@@ -378,14 +363,11 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             s_state = ST_READY;
             s_active = true;
             s_last_ping_us = esp_timer_get_time();
-            /* The reply goes on the wire before any Wi-Fi driver call; the PS
-             * change is deferred to the next loop service_ps() pass. */
             const char *ok = "{\"ok\":1}";
             if (send_frame(s_client, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok)) < 0) {
                 close_client();
                 return;
             }
-            s_ps_none_req = true;
         } else {
             close_client();   /* bad AUTH: drop the client, free the slot for the next */
         }
@@ -471,8 +453,6 @@ static void remote_task(void *arg) {
             if (s_listen < 0) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
             ESP_LOGI(TAG, "remote: listening on %s:%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
         }
-
-        service_ps();   /* one deferred PS change per loop pass, off the reply path */
 
         bool tx_pending, snap_pending;
         portENTER_CRITICAL(&s_mux);

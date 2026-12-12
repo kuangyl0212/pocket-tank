@@ -329,11 +329,6 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         const ip_event_got_ip_t *e = data;
         snprintf(s_ip, sizeof s_ip, IPSTR, IP2STR(&e->ip_info.ip));
         s_connected = true;
-        /* Kill modem sleep before the first handshake/accept: the board must
-         * not sleep on its listen interval while the station is reaching the
-         * App. Re-assert here; preinit already asked for NONE, and this runs
-         * after association, when the driver's PS state can be reset. */
-        esp_wifi_set_ps(WIFI_PS_NONE);
         xEventGroupSetBits(s_ev, EV_GOT_IP);
     }
 }
@@ -488,8 +483,9 @@ static void sta_config(int chan) {                           /* chan 0: sweep ev
     wc.sta.channel = chan;                                       /* fast scan from there: the first answer on it is taken (a mesh's nearest node), */
     wc.sta.scan_method = chan ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;   /* and a router that moved is still found further on */
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    /* Wake for every beacon before PS_NONE settles; the driver default is 3,
-     * which on a 102.4 ms beacon interval is a ~307 ms sleep per cycle. */
+    /* Wake for every beacon: the driver default is 3, which on a 102.4 ms
+     * beacon interval is a ~307 ms sleep per cycle. li=1 keeps the MIN_MODEM
+     * wake period to ~100 ms; PS type is not touched at runtime (see commit). */
     wc.sta.listen_interval = 1;
     esp_wifi_set_config(WIFI_IF_STA, &wc);
 }
