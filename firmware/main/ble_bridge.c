@@ -34,6 +34,10 @@
 #include "ui_state.h"
 #include "touch_port.h"
 
+/* Provided by the NimBLE config store (store/config); no public header exposes
+ * the init entry, matching the upstream NimBLE peripheral examples. */
+void ble_store_config_init(void);
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -398,6 +402,17 @@ void ble_bridge_start(void) {
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) { ESP_LOGW(TAG, "ble: nimble init failed (%d) - companion off", err); return; }
     ble_hs_cfg.sync_cb = ble_on_sync;
+    /* Just Works bonding: LE Secure Connections + bonded link, no MITM/passkey
+     * path (documented limitation). Ported from feature/per-device-brain-token
+     * (4129887): the companion bonds before its first command, and a firmware
+     * that cannot bond makes every session end in a failed pairing. */
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_store_config_init();
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set("PocketReef");
