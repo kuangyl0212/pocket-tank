@@ -122,10 +122,10 @@ enum { ST_LISTEN, ST_HELLO, ST_WAIT_AUTH, ST_READY };
 static int  s_state = ST_LISTEN;
 static bool s_active;
 static bool s_close_req;
-/* Deferred power-save requests: the Wi-Fi driver call must not run inside the
- * AUTH/reply path (see service_ps). The loop services it once per transition. */
+/* Deferred power-save request: the Wi-Fi driver call must not run inside the
+ * AUTH/reply path (see service_ps). PS_NONE is kept for the whole radio
+ * lifetime; a drop does not restore sleep. */
 static bool s_ps_none_req;
-static bool s_ps_min_req;
 static bool s_started;
 static bool s_failed;
 static TaskHandle_t s_task;
@@ -298,26 +298,18 @@ static void drop_client_locked(void) {
 }
 
 static void close_client(void) {
-    /* Restore MIN_MODEM on the next loop service, not here: the Wi-Fi driver
-     * call is kept out of the drop/reply path. */
-    s_ps_min_req = true;
     portENTER_CRITICAL(&s_mux);
     drop_client_locked();
     portEXIT_CRITICAL(&s_mux);
 }
 
-/* Service the deferred power-save change once per transition. A driver failure
+/* Service the deferred PS_NONE request once per transition. A driver failure
  * only WARNs and keeps the current PS type; this must never hold the link. */
 static void service_ps(void) {
     if (s_ps_none_req) {
         s_ps_none_req = false;
         if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
             ESP_LOGW(TAG, "remote: set PS_NONE failed, keep current PS");
-    }
-    if (s_ps_min_req) {
-        s_ps_min_req = false;
-        if (esp_wifi_set_ps(WIFI_PS_MIN_MODEM) != ESP_OK)
-            ESP_LOGW(TAG, "remote: set PS_MIN_MODEM failed, keep current PS");
     }
 }
 
