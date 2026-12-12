@@ -65,8 +65,8 @@ companion overlay keeps it lean:
 | `ESP_WIFI_STATIC_TX_BUFFER_NUM` | 16 | 4 | ~1.6 KB each; trimmed 8→4 on 2026-12-12 |
 | `ESP_WIFI_MGMT_SBUF_NUM` | 32 | 16 | management short buffers |
 | `ESP_WIFI_RX_BA_WIN` | 6 | 4 | 4 ≤ 2 × 2, the IDF config check limit |
-| `LWIP_TCP_SND_BUF_DEFAULT` | 5760 | 2880 | lwIP sanity floor `2 × TCP_MSS` (`2 × 1440`); smaller fails the compile-time check |
-| `LWIP_TCP_WND_DEFAULT` | 5760 | 2440 | Kconfig floor; receive window must stay ≥ `TCP_MSS` |
+| `LWIP_TCP_SND_BUF_DEFAULT` | 5760 | 5840 | `4 × 1460`; sanity floor `2 × TCP_MSS` (`2 × 1440`); smaller fails the compile-time check |
+| `LWIP_TCP_WND_DEFAULT` | 5760 | 5840 | `4 × 1460`; Kconfig floor; receive window must stay ≥ `TCP_MSS` |
 | `ESP_COEX_SW_COEXIST_ENABLE` | — | y | BLE + Wi-Fi concurrent on the single radio |
 
 The LwIP window cuts trade throughput for internal RAM; the local companion
