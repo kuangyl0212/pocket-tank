@@ -78,6 +78,12 @@
 
 static const char *TAG = "net";
 #define WIFI_NVS_NS   "wifi"
+/* Network worker: pinned to core 1. The create floor is the 12 KB stack plus a
+ * 1 KB internal margin; below it the join/refuse is logged up front instead of
+ * failing inside xTaskCreate. Separate from the inference RAM gate in
+ * common/wifi_console.c (24 KB post-join headroom for Task 14). */
+#define NET_WORKER_STACK       12288
+#define NET_WORKER_MIN_FREE    (13 * 1024)
 /* the release channel: latest-<board>.json, the board this tank IS (0.3.9.3,
  * update_target_board: another board's version installed here fetches this
  * board's own) */
@@ -1046,11 +1052,18 @@ static void begin(int op) {
     s_hn.wbusy = true;                                       /* (before the worker can run: an off from here on waits for it) */
 #endif
 #if NET_HOSTED
-    if (!s_task && xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1) != pdPASS) {   /* (the review's 4: net_port_off deletes it) */
+    if (!s_task && xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1) != pdPASS) {   /* (the review's 4: net_port_off deletes it) */
         s_task = NULL; s_hn.wbusy = false; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED; ESP_LOGE(TAG, "radio: no room for the network's task"); return; }
 #else
     if (!s_task) {
-        if (xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1) != pdPASS) {
+        int free_int = (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        if (free_int < NET_WORKER_MIN_FREE) {
+            s_task = NULL; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED;
+            ESP_LOGE(TAG, "radio: no room for the net worker (%d KB free < %d KB floor)",
+                     free_int / 1024, NET_WORKER_MIN_FREE / 1024);
+            return;
+        }
+        if (xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1) != pdPASS) {
             s_task = NULL; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED;
             ESP_LOGE(TAG, "radio: no room for the net worker (%u KB free)",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
@@ -1093,7 +1106,7 @@ int  net_port_psram_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_
  * later poll. One attempt per join; a slow/no-answer NTP just leaves no result. */
 void net_port_clock_sync_start(void) {
     if (!s_connected || s_sync_busy || s_sync_pending) return;
-    if (!s_task) xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1);
+    if (!s_task) xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1);
     if (s_task) xTaskNotify(s_task, OP_CLOCK, eSetValueWithOverwrite);
 }
 bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) {
@@ -1111,7 +1124,7 @@ void net_port_off_start(void) {
     if (s_off_state == NET_BUSY) return;
     s_abort = true; s_sync_pending = false; s_sync_busy = false;
     s_off_state = NET_BUSY;
-    if (!s_task) xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1);
+    if (!s_task) xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1);
     if (s_task) xTaskNotify(s_task, OP_OFF, eSetValueWithOverwrite);
     else { s_err = NET_ERR_RADIO; s_off_state = NET_FAILED; }
 }

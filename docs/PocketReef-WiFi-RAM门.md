@@ -15,10 +15,19 @@ RAM|internal|<bytes>
 RAM|psram|<bytes>
 ```
 
-`wifi_console_ram_ok()` is held true only when **internal free ≥ 20 KB**
+`wifi_console_ram_ok()` is held true only when **internal free ≥ 24 KB**
 (`RAM_GATE_INTERNAL_MIN` in `common/wifi_console.c`). That flag is the later
 Task 14 precondition for enabling on-board inference; it is not a substitute
-for a measured headroom number.
+for a measured headroom number, and it is separate from the worker creation
+floor (`NET_WORKER_MIN_FREE` in `net_port_esp.c`, 13 KB for the 12 KB net
+worker stack).
+
+All three internal-free figures are read the same way:
+`net_port_internal_free()` → `heap_caps_get_free_size(MALLOC_CAP_INTERNAL)`.
+
+- **启动后**: read at `app_main` done, after the BLE and Wi-Fi preinit.
+- **join 后**: read in `drain_join`, right after `WIFI|connected|<ip>`.
+- **断开后**: read after the `WIFI|off` teardown settles.
 
 | Source | Internal free | PSRAM free |
 |---|---|---|
@@ -51,10 +60,19 @@ companion overlay keeps it lean:
 | Key | Base defaults | ON overlay | Note |
 |---|---|---|---|
 | `ESP_WIFI_STATIC_RX_BUFFER_NUM` | 6 | 2 | RX BA window must stay ≤ 2 × static RX |
-| `ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` | 12 | 8 | |
-| `ESP_WIFI_DYNAMIC_TX_BUFFER_NUM` | 12 | 8 | |
+| `ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` | 12 | 4 | |
+| `ESP_WIFI_DYNAMIC_TX_BUFFER_NUM` | 12 | 4 | |
+| `ESP_WIFI_STATIC_TX_BUFFER_NUM` | 16 | 4 | ~1.6 KB each; trimmed 8→4 on 2026-12-12 |
+| `ESP_WIFI_MGMT_SBUF_NUM` | 32 | 16 | management short buffers |
 | `ESP_WIFI_RX_BA_WIN` | 6 | 4 | 4 ≤ 2 × 2, the IDF config check limit |
+| `LWIP_TCP_SND_BUF_DEFAULT` | 5760 | 2880 | lwIP sanity floor `2 × TCP_MSS` (`2 × 1440`); smaller fails the compile-time check |
+| `LWIP_TCP_WND_DEFAULT` | 5760 | 2440 | Kconfig floor; receive window must stay ≥ `TCP_MSS` |
 | `ESP_COEX_SW_COEXIST_ENABLE` | — | y | BLE + Wi-Fi concurrent on the single radio |
+
+The LwIP window cuts trade throughput for internal RAM; the local companion
+link is v1-acceptable. The 4108 B BLE/TCP snapshot frame slots also live in
+PSRAM (internal fallback) after the 2026-12-12 trim, so they do not sit in
+internal BSS.
 
 PSRAM settings inherited from `sdkconfig.defaults` (not overridden in the
 overlay): `SPIRAM=y` (octal, 80 MHz), `SPIRAM_USE_MALLOC=y`,
@@ -112,30 +130,32 @@ Not verified on hardware: a real NTP round-trip over the companion's link, wheth
 the rebase jump applies cleanly to an already loaded tank, and the RTC store on a
 chip-less board.
 
-## Heap headroom — NOT measurable without flashing
+## Heap headroom — bench measured (79e57b5), post-trim pending
 
-The free internal/PSRAM figures **after a real join** cannot be recorded from
-the host gate or the link: no hardware run is permitted under the Task 13a
-constraints. The ON overlay has not been flashed. The following rows are to be
-filled in on the SuperMini after a `wifi join` to a real router, with BLE
-connected at the same time.
+The free internal/PSRAM figures below were read on the SuperMini running the
+`79e57b5` wifi image (BLE connected, station joining on demand), before the
+2026-12-12 buffer trim. The post-trim rows are to be filled in after reflashing
+the perf build and joining a real router with BLE still connected.
 
-| Metric | Measured | Note |
+| Metric | Measured (79e57b5 bench) | Note |
 |---|---|---|
-| Internal free before join | _not measured on hardware_ | |
-| Internal free after join | _not measured on hardware_ | must clear the 20 KB gate |
-| PSRAM free after join | _not measured on hardware_ | |
-| Internal free after `wifi off` | _not measured on hardware_ | whether the station teardown returns the heap |
-| BLE + Wi-Fi concurrent internal headroom | _not measured on hardware_ | worst case for Task 14 inference |
+| Internal free before join (`app_main` done) | ~17 KB free, largest block ~10 KB | BLE + Wi-Fi preinit already held |
+| Internal free after join | ~16 KB running (`heap int 16 KB`, psram 142 KB) | failed the 24 KB gate; the net worker would not start at 16 KB free |
+| PSRAM free after join | ~142 KB | |
+| Internal free after `wifi off` | pending reflash | read by the same seam (`net_port_internal_free()`) once the `WIFI|off` teardown settles; whether the station frees the heap |
+| BLE + Wi-Fi concurrent internal headroom | ~16 KB under load | worst case for Task 14 inference; target ≥24 KB after trim |
+| Internal free after this trim (perf build) | _pending reflash_ | target ≥24 KB internal, 4 KB margin |
 
-If the post-join internal free lands under 20 KB on the board, the next levers
-are further shrinking the dynamic RX/TX buffers, moving LwIP buffers to PSRAM,
-or deferring BLE while the station is joined.
+The 79e57b5 image joined once at 17 KB free but refused the worker at 16 KB
+free (`radio: no room for the net worker (16 KB free)`): the headroom was on
+the knife edge, which is why the static TX buffers, LwIP windows and snapshot
+frame slots were trimmed. The NO_RADIO shipping image sits at ~152 KB internal
+free.
 
 ## What the host gate proves vs. not
 
 - **Proved on host:** the gate reads the seam, emits the two `RAM|` lines, and
-  sets `wifi_console_ram_ok()` against the 20 KB threshold; the sim port returns
+  sets `wifi_console_ram_ok()` against the 24 KB threshold; the sim port returns
   a fixed 64 KB internal / 1 MB PSRAM that passes the gate.
 - **Not proved without hardware:** real AP scan, association/DHCP/IP assignment,
   the internal-vs-PSRAM split under the radio stack, reason mapping against a

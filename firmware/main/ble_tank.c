@@ -19,6 +19,7 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/ble_att.h"
@@ -54,12 +55,24 @@ static uint32_t s_drop_frames;     /* frames dropped in this stat window */
 static uint32_t s_stat_last_ms;    /* 0 = no window stamped yet */
 static uint32_t s_first_fail_warn_ms;
 
-/* A frame half-sent: resumed from s_tx_seq on the next poll. */
-static uint8_t  s_tx_frame[TANK_SNAPSHOT_FRAME_CAP];
+/* A frame half-sent: resumed from s_tx_seq on the next poll. PSRAM when
+ * present, else internal RAM; no static 4108 B buffer in internal BSS. */
+static uint8_t *s_tx_frame;
 static size_t   s_tx_len;
 static uint16_t s_tx_seq;
 static bool     s_tx_have;
 static int64_t  s_tx_deadline_us;
+
+/* Provision the frame slot and the staged send buffer once (PSRAM, internal
+ * fallback). Returns false if neither pool could hold the frame buffer. */
+static bool ensure_frame(void) {
+    if (!s_frame.data && !ble_tank_frame_alloc(&s_frame)) return false;
+    if (!s_tx_frame) {
+        s_tx_frame = heap_caps_malloc(TANK_SNAPSHOT_FRAME_CAP, MALLOC_CAP_SPIRAM);
+        if (!s_tx_frame) s_tx_frame = malloc(TANK_SNAPSHOT_FRAME_CAP);
+    }
+    return s_tx_frame != NULL;
+}
 
 static uint8_t s_chunk[TANK_CHUNK_HEAD + TANK_CHUNK_PAYLOAD_MAX];
 
@@ -110,7 +123,7 @@ static bool send_chunk(uint16_t conn, uint16_t handle, uint16_t seq, uint16_t to
 }
 
 void ble_tank_offer(const tank_t *t) {
-    if (!ble_tank_frame_offer(&s_frame, t)) {
+    if (!ensure_frame() || !ble_tank_frame_offer(&s_frame, t)) {
         s_drop_frames++;
         ESP_LOGW(TAG, "tank snapshot encode failed");
     }
@@ -140,6 +153,7 @@ static void warn_first_fail(uint32_t now_ms, int mtu) {
 
 void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool subscribed) {
     if (!subscribed || conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (!ensure_frame()) return;
     if (!ble_tank_frame_due(&s_frame, now_ms, TANK_NOTIFY_PERIOD_MS)) return;   /* 4 Hz throttle (wrap-safe) */
 
     int64_t now_us = esp_timer_get_time();
@@ -152,7 +166,7 @@ void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool sub
 
     if (!s_tx_have) {
         size_t len = 0;
-        if (!ble_tank_frame_take(&s_frame, s_tx_frame, sizeof s_tx_frame, &len)) return;
+        if (!ble_tank_frame_take(&s_frame, s_tx_frame, TANK_SNAPSHOT_FRAME_CAP, &len)) return;
         s_tx_len = len;
         s_tx_seq = 0;
         s_tx_have = true;

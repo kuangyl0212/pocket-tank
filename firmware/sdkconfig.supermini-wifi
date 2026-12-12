@@ -3,8 +3,9 @@
 # stub port: every `wifi` verb answers WIFI|fail|no-radio). This overlay is a
 # separate, opt-in build - it is NOT in the shipping defaults list:
 #
-#   idf.py -B build-smwifi \
-#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini;sdkconfig.supermini-wifi" build
+#   PT_SM_WIFI=1 idf.py -B build-smwifi build
+#   (the CMakeLists selects this overlay from the PT_SM_WIFI env var; the
+#   default idf.py invocation stays on the no-radio stub chain)
 #
 # The station also comes up behind the `wifi scan` / `wifi join` console verbs;
 # `wifi off` tears it back down. AUTOJOIN joins the saved network at boot
@@ -21,20 +22,29 @@ CONFIG_POCKET_TANK_REMOTE_PORT=8266
 # ---- BLE + Wi-Fi concurrent on the one radio: software coexistence ----
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
-# ---- lean Wi-Fi buffers (the RAM gate, Task 13a): static RX 2, dynamic RX/TX 8.
+# ---- lean Wi-Fi buffers (the RAM gate, Task 13a): static RX 2, dynamic RX/TX 4.
 #      The defaults file sets 6/12 for the OTA trickle; this companion build
 #      keeps the station light. Actual headroom is measured on hardware and
 #      recorded in docs/PocketReef-WiFi-RAM门.md. ----
 # 2026-12-10 follow-up: preinit holds the Wi-Fi static buffers before BLE; BLE
 #      controller/HCI init then fails on internal RAM. Tier-1 trim: management
 #      short buffers 32->16, dynamic RX/TX 8->4 (smallest viable station).
+# 2026-12-12 follow-up: static TX 8->4 (~1.6 KB each); LwIP per-socket send
+#      window to the lwIP sanity floor (2 * TCP_MSS = 2880 B) and the receive
+#      window to the Kconfig floor 2440 B. Throughput drops, v1 acceptable on
+#      the local link.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=2
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=4
 CONFIG_ESP_WIFI_MGMT_SBUF_NUM=16
 # RX_BA_WIN must be <= 2 * static RX buffer num (esp_wifi config check)
 CONFIG_ESP_WIFI_RX_BA_WIN=4
+
+# ---- LwIP per-socket defaults, floored to what lwIP sanity accepts ----
+# TCP_SND_BUF >= 2*TCP_MSS (2*1440 = 2880); TCP_WND >= TCP_MSS, Kconfig floor 2440.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=2880
+CONFIG_LWIP_TCP_WND_DEFAULT=2440
 
 # ---- cloud fish brain: where the /decide POST goes, its header key, boot join ----
 CONFIG_POCKET_TANK_BRAIN_URL="http://161.33.9.119:8080/decide"

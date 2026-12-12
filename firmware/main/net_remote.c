@@ -559,6 +559,11 @@ void net_remote_start(void) {
         ESP_LOGW(TAG, "remote: buffer alloc failed, transport off");
         return;
     }
+    if (!ble_tank_frame_alloc(&s_frame)) {
+        s_failed = true;
+        ESP_LOGW(TAG, "remote: frame slot alloc failed, transport off");
+        return;
+    }
     remote_lines_init(&s_lines);
     if (xTaskCreatePinnedToCore(remote_task, "remote", REMOTE_STACK, NULL,
                                 REMOTE_PRIO, &s_task, REMOTE_CORE) != pdPASS) {

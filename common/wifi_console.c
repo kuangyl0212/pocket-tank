@@ -9,7 +9,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#define RAM_GATE_INTERNAL_MIN  (20 * 1024)   /* Task 13 RAM gate: 20 KB internal free after join */
+/* Task 13 RAM gate: post-join internal free headroom for Task 14 inference.
+ * This is NOT the worker creation floor (net_port_esp.c: NET_WORKER_MIN_FREE,
+ * 13 KB for the 12 KB net worker stack). The 24 KB target leaves a 4 KB margin
+ * over the measured 16-17 KB the wifi image carried before the buffer trim. */
+#define RAM_GATE_INTERNAL_MIN  (24 * 1024)
 
 enum { JOB_NONE, JOB_SCAN, JOB_JOIN, JOB_OFF };
 static int  s_job;

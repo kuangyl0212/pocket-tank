@@ -287,7 +287,7 @@ bool net_port_ip(char *out, size_t cap) {
     if (out) out[0] = 0;
     return false;
 }
-int  net_port_internal_free(void) { return s_internal_override >= 0 ? s_internal_override : 64 * 1024; }   /* host baseline: comfortably above the 20 KB gate */
+int  net_port_internal_free(void) { return s_internal_override >= 0 ? s_internal_override : 64 * 1024; }   /* host baseline: comfortably above the 24 KB gate */
 int  net_port_psram_free(void) { return 1024 * 1024; }
 void net_port_clock_sync_start(void) {            /* the sim has no worker: the result is ready to take immediately, but start() still does not block */
     s_clock_sync_calls++;

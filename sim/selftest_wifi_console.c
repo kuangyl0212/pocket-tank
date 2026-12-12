@@ -177,7 +177,7 @@ int main(void) {
     int64_t cf = 0, caf = 0;
     CHECK(!wifi_console_take_clock_sync(&cf, &caf), "clock: a failed sync hands no result; no retry");
 
-    /* ---------- G. RAM psram line and the 20 KB gate ---------- */
+    /* ---------- G. RAM psram line and the 24 KB gate ---------- */
     net_port_sim_set_internal_free(64 * 1024);
     sink_reset();
     CHECK(console("wifi join"), "join: consumed (RAM pass case)");
@@ -185,14 +185,14 @@ int main(void) {
     wifi_console_poll(sink, NULL);
     CHECK(has_line("RAM|internal|"), "RAM: internal line emitted");
     CHECK(has_line("RAM|psram|"), "RAM: psram line emitted");
-    CHECK(wifi_console_ram_ok(), "RAM: 64 KB internal passes the 20 KB gate");
+    CHECK(wifi_console_ram_ok(), "RAM: 64 KB internal passes the 24 KB gate");
 
     net_port_sim_set_internal_free(4 * 1024);
     sink_reset();
     CHECK(console("wifi join"), "join: consumed (RAM fail case)");
     net_sim_advance(1.5f);
     wifi_console_poll(sink, NULL);
-    CHECK(!wifi_console_ram_ok(), "RAM: 4 KB internal fails the 20 KB gate");
+    CHECK(!wifi_console_ram_ok(), "RAM: 4 KB internal fails the 24 KB gate");
     net_port_sim_set_internal_free(-1);                    /* restore the host baseline */
 
     /* ---------- H. an empty scan still ends with the terminator ---------- */

@@ -21,6 +21,7 @@ int main(void) {
     memset(&t, 0, sizeof t);
 
     ble_tank_frame_t f;
+    assert(ble_tank_frame_alloc(&f));
     ble_tank_frame_reset(&f);
 
     uint8_t buf[TANK_SNAPSHOT_FRAME_CAP];
