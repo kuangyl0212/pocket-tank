@@ -437,6 +437,14 @@ tank-frame-test:
 	$(CC) -O2 -std=c11 -DTANK_240SQ=1 -I. -I../common -I../firmware/main ../firmware/host_test/tank_frame_host.c ../firmware/main/ble_tank_frame.c ../firmware/main/ble_tank_sched.c ../common/tank_snapshot.c -o build/tank-frame-test
 	./build/tank-frame-test
 
+# Task 11: the remote console line ring. Plain gcc, no IDF deps: chunked input
+# accumulates to '\n'-ended lines, trailing '\r' stripped, over-long/overflow
+# lines drop and raise the flag.
+remote-ring-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/remote_ring_host.c ../firmware/main/remote_ring.c -o build/remote-ring-test
+	./build/remote-ring-test
+
 # Task 1: the compact BLE event lines (sd/nt/nx) and the notice heartbeat state
 # machine. Plain gcc, no SDL: firmware/main/ble_event.c beside its host test.
 ble-event-test:
@@ -527,4 +535,4 @@ net-llm-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test remote-ring-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test

@@ -19,6 +19,14 @@ elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the shipping default: every network ask 
 else()
     list(APPEND SRCS net_port_esp.c link_spike.c link_port_espnow.c)
 endif()
+# Task 11: the TCP companion transport. The real socket transport builds only
+# with CONFIG_POCKET_TANK_REMOTE (the Wi-Fi companion image); every other image
+# links the stub so the BLE console, director and bridge are unchanged.
+if(CONFIG_POCKET_TANK_REMOTE)
+    list(APPEND SRCS net_remote.c remote_ring.c)
+else()
+    list(APPEND SRCS net_remote_stub.c)
+endif()
 list(APPEND SRCS "${CMAKE_CURRENT_LIST_DIR}/../../common/wifi_console.c")   # Task 13a: the on-demand wifi console (the same translation over every port)
 if(CONFIG_POCKET_TANK_WIFI)   # Task 13c: board-direct chat over the S3's own radio (core + device seam)
     list(APPEND SRCS net_llm.c net_llm_esp.c net_brain.c)

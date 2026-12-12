@@ -23,6 +23,10 @@
 #include "esp_ota_ops.h"
 const char *net_port_manifest_url(void);
 bool net_port_set_manifest_url(const char *url);
+/* Task 11: the companion link's token and address (net_remote.c / net_port seam). */
+const char *net_remote_token(void);
+void net_remote_token_reset(void);
+bool net_port_ip(char *out, size_t cap);
 #include "touch_port.h"
 #include "advanced.h"
 #include "battery_port.h"
@@ -358,6 +362,27 @@ static void rp_pin(tank_t *t) {
 static void run(tank_t *t, char *line) {
     if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
     if (net_llm_handle(line, director_wifi_out, NULL)) return;         /* Task 13c: board-direct chat (llm url/key/model/show, chat <text>) */
+    /* Task 11: the companion link's own verbs, reachable from the serial console,
+       BLE and TCP alike. The token rides this reply only - never a normal log line. */
+    if (!strncmp(line, "link ", 5)) {
+        const char *rest = line + 5;
+        if (!strcmp(rest, "token")) {
+            ESP_LOGI(TAG, "LINK|token|%s", net_remote_token());
+        } else if (!strcmp(rest, "token reset")) {
+            net_remote_token_reset();
+            ESP_LOGI(TAG, "LINK|token|%s", net_remote_token());
+        } else if (!strcmp(rest, "ip")) {
+            char ip[32];
+#if CONFIG_POCKET_TANK_REMOTE
+            if (net_port_ip(ip, sizeof ip)) ESP_LOGI(TAG, "LINK|ip|%s|%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
+            else ESP_LOGI(TAG, "LINK|ip|none|0");
+#else
+            if (net_port_ip(ip, sizeof ip)) ESP_LOGI(TAG, "LINK|ip|%s|0", ip);
+            else ESP_LOGI(TAG, "LINK|ip|none|0");
+#endif
+        }
+        return;
+    }
     if (!strncmp(line, "wifi forget", 11) && (!line[11] || line[11] == ' ')) {
         /* `wifi forget <name>` / `wifi forget ssid=<name>`: that one (the raw line: a name may hold spaces);
            `wifi forget all`: every one. No name is NOT "all" (review: a line of trailing spaces forgot everything) -

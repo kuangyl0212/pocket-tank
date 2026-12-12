@@ -33,6 +33,7 @@
 #include "setup.h"
 #include "ui_state.h"
 #include "touch_port.h"
+#include "net_remote.h"
 
 /* Provided by the NimBLE config store (store/config); no public header exposes
  * the init entry, matching the upstream NimBLE peripheral examples. */
@@ -111,6 +112,7 @@ static int s_qlen[BLE_BRIDGE_SLOTS];
 static int s_head, s_count;
 
 static void q_push(const char *line, int n) {
+    if (net_remote_active()) net_remote_reply(line, n);   /* dual-send: do NOT return; the BLE queue still takes the line */
     portENTER_CRITICAL(&s_mux);
     if (s_count == BLE_BRIDGE_SLOTS) {           /* drop-oldest: never block, never grow */
         s_head = (s_head + 1) % BLE_BRIDGE_SLOTS;
@@ -378,6 +380,18 @@ static void scene_send_slow(tank_t *t) {
     if (len) notify_handle(s_scene_handle, (const char *)s_slow_buf, len);
 }
 
+/* One parsed command line, shared by the BLE console and the Wi-Fi transport:
+ * `ui <rest>` goes to the page state/action API; everything else takes the
+ * director console path. Both transports drain into this on the tank task, so
+ * tank_t still has a single writer. */
+static void bridge_ui(tank_t *t, const char *rest);
+static void dispatch_line(tank_t *t, const char *line) {
+    if (!strncmp(line, "ui", 2) && (line[2] == ' ' || line[2] == '\0'))
+        bridge_ui(t, line[2] == ' ' ? line + 3 : "");
+    else
+        director_command(t, (char *)line);   /* director mutates the line in place, same as the BLE path */
+}
+
 /* ---- Task 6: the App page state/action API over the existing NUS link ---- */
 
 /* one `ui <rest>` line: query or action. Replies bypass the log tee so a page
@@ -434,6 +448,7 @@ void ble_bridge_start(void) {
     memset(&s_evt_ui, 0, sizeof s_evt_ui);
     ui_port_remote_reset();
     nimble_port_freertos_init(host_task);
+    net_remote_start();   /* Task 11: the Wi-Fi TCP companion link (stubbed off in non-Wi-Fi images) */
 #if CONFIG_POCKET_TANK_COMPANION_SOUND
     audio_port_set_cue_cb(ble_bridge_sound_cb);
 #endif
@@ -441,14 +456,15 @@ void ble_bridge_start(void) {
 
 void ble_bridge_poll(tank_t *t) {
     char line[256];
-    for (;;) {                                                     /* BLE lines -> the same path serial takes */
+    for (;;) {                                                     /* BLE lines -> the shared dispatch path */
         bool got;
         portENTER_CRITICAL(&s_mux); got = ble_line_pop(line, sizeof line); portEXIT_CRITICAL(&s_mux);
         if (!got) break;
-        if (!strncmp(line, "ui", 2) && (line[2] == ' ' || line[2] == '\0'))
-            bridge_ui(t, line[2] == ' ' ? line + 3 : "");
-        else
-            director_command(t, line);
+        dispatch_line(t, line);
+    }
+    for (;;) {                                                     /* Wi-Fi remote lines -> the same path */
+        if (!net_remote_take_line(line, sizeof line)) break;
+        dispatch_line(t, line);
     }
     bool ov;
     portENTER_CRITICAL(&s_mux); ov = ble_line_overflow_take(); portEXIT_CRITICAL(&s_mux);
@@ -487,8 +503,10 @@ void ble_bridge_poll(tank_t *t) {
     }
 
     /* TANK (Task 3): real tank-state PTK1 frames at 15 Hz, drained from the
-     * one-slot handoff main.c fills under the tank loop; never the live tank_t. */
-    ble_tank_poll((uint32_t)(esp_timer_get_time() / 1000), s_conn, s_tank_handle, s_tank_notify);
+     * one-slot handoff main.c fills under the tank loop; never the live tank_t.
+     * Yields to the active Wi-Fi transport: it drains its own 6 Hz mailbox. */
+    if (!net_remote_active())
+        ble_tank_poll((uint32_t)(esp_timer_get_time() / 1000), s_conn, s_tank_handle, s_tank_notify);
 
     s_frames++;                                                    /* 1 Hz stat */
     int64_t now = esp_timer_get_time();
@@ -507,7 +525,8 @@ void ble_bridge_poll(tank_t *t) {
                       fps, brightness_level(), audio_port_volume());
         s_frames = 0;
         s_stat_last = now;
-        notify_handle(s_stat_handle, s_last_stat, (int)strlen(s_last_stat));
+        if (net_remote_active()) net_remote_reply(s_last_stat, (int)strlen(s_last_stat));
+        else notify_handle(s_stat_handle, s_last_stat, (int)strlen(s_last_stat));
     }
 
     /* EVT (Task 2): notice snapshots - the step machine emits an up frame on
@@ -516,7 +535,10 @@ void ble_bridge_poll(tank_t *t) {
         char line[96];
         const int len = ble_event_notice_step(&s_evt_notice, notice_current(),
                                               esp_timer_get_time(), line, (int)sizeof line);
-        if (len > 0) notify_handle(s_evt_handle, line, len);
+        if (len > 0) {
+            if (net_remote_active()) net_remote_reply(line, len);
+            else notify_handle(s_evt_handle, line, len);
+        }
     }
 
     /* EVT (Task F1 commit 2): ui snapshot - one frame on any change, a 1 s
@@ -527,15 +549,26 @@ void ble_bridge_poll(tank_t *t) {
         const int len = ble_event_ui_step(&s_evt_ui, touch_port_selected(), t->tool, modal,
                         touch_port_battery(), touch_port_touch_lock(), t->night,
                         esp_timer_get_time(), line, (int)sizeof line);
-        if (len > 0) notify_handle(s_evt_handle, line, len);
+        if (len > 0) {
+            if (net_remote_active()) net_remote_reply(line, len);
+            else notify_handle(s_evt_handle, line, len);
+        }
     }
+
+    /* Wi-Fi transport's own snapshot mailbox (6 Hz, own clock); the tank task
+     * never touches the socket. */
+    net_remote_poll(t);
 }
 
 void ble_bridge_event_sd(int n) {
-    if (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE || n <= 0) return;
+    if (n <= 0) return;
+    if (!net_remote_active() && (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE)) return;
     char line[48];
     const int len = ble_event_sd(line, (int)sizeof line, n);
-    if (len > 0) notify_handle(s_evt_handle, line, len);
+    if (len > 0) {
+        if (net_remote_active()) net_remote_reply(line, len);
+        else notify_handle(s_evt_handle, line, len);
+    }
 }
 
 static void ble_bridge_sound_cb(int cue, int pitch_q8, bool start) {
@@ -543,11 +576,14 @@ static void ble_bridge_sound_cb(int cue, int pitch_q8, bool start) {
 }
 
 void ble_bridge_event_sound(int cue, int pitch_q8, bool start) {
-    if (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (!net_remote_active() && (!s_evt_notify || s_conn == BLE_HS_CONN_HANDLE_NONE)) return;
     if (cue < 0 || cue >= SND_COUNT) return;
     if (SND_CUES[cue].n_var == 0) return;              /* deferred: 板端本来就静音 */
     char line[96];
     const int len = ble_event_sound(line, (int)sizeof line, SND_CUES[cue].name,
                                     pitch_q8, (int)SND_CUES[cue].gain_q8, !start);
-    if (len > 0) notify_handle(s_evt_handle, line, len);
+    if (len > 0) {
+        if (net_remote_active()) net_remote_reply(line, len);
+        else notify_handle(s_evt_handle, line, len);
+    }
 }

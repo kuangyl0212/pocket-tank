@@ -14,6 +14,10 @@
 CONFIG_POCKET_TANK_NO_RADIO=n
 CONFIG_POCKET_TANK_WIFI=y
 
+# ---- Task 11: the TCP companion transport on the station IP ----
+CONFIG_POCKET_TANK_REMOTE=y
+CONFIG_POCKET_TANK_REMOTE_PORT=8266
+
 # ---- BLE + Wi-Fi concurrent on the one radio: software coexistence ----
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 

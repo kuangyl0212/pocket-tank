@@ -113,6 +113,18 @@ menu "pocket-tank"
             `wifi join` console verbs - never at boot; `wifi off` tears it back
             down to reclaim RAM. Off: net_port_stub.c answers every network ask
             NET_ERR_RADIO, and every `wifi` verb answers WIFI|fail|no-radio.
+    config POCKET_TANK_REMOTE
+        bool "TCP companion transport (Wi-Fi direct link)"
+        default y if POCKET_TANK_WIFI
+        depends on POCKET_TANK_WIFI
+        help
+            The companion App's Wi-Fi direct link: one authenticated TCP client
+            on the station IP (port POCKET_TANK_REMOTE_PORT), 6 Hz snapshots and
+            the shared command/reply stream. BLE stays up as the fallback.
+    config POCKET_TANK_REMOTE_PORT
+        int "TCP port for the companion link"
+        default 8266
+        depends on POCKET_TANK_REMOTE
     config POCKET_TANK_BRAIN_URL
         string "Cloud brain URL (POST /decide)"
         default "http://161.33.9.119:8080/decide"
