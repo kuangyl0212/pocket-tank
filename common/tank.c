@@ -3972,22 +3972,53 @@ int tank_shrimp_tap(tank_t *t, float x, float y) {
     if (t->shrimp_taps == 3) tank_startle(t, x, y);
     return t->shrimp_taps;
 }
-void tank_touch_tap(tank_t *t, float x, float y) {
+/* One click without the burst accounting. The remote companion path (ui tap /
+ * knock) classifies gestures on the phone: a run of these taps must never add
+ * up to a local double-tap or a three-tap spook. The burst bookkeeping and the
+ * third-tap startle stay in tank_touch_tap for the local touch ports and the sim. */
+void tank_touch_tap_once(tank_t *t, float x, float y) {
     tank_handled(t);
     if (t->tool != TOOL_HAND) return;            /* a tool in hand: no feed, no light, no startle - DONE first (2026-10-04) */
     if (y - tank_glass_top(x) < FEED_ZONE_Y) { tank_feed(t, x, 3); return; }     /* surface tap = feed (the bowl's surface is its top glass) */
-    if (t->tap_burst_t > TAP_WINDOW) t->tap_count = 0;
-    t->tap_count++; t->tap_burst_t = 0; t->tap_x = x; t->tap_y = y;
-    if (t->tap_count == 1) t->tap_lit = t->press_known ? t->press_lit : !t->night;   /* (0.4.4) the light before this burst's first PRESS */
-    t->press_known = false;
+    t->tap_x = x; t->tap_y = y;                 /* last tap position (not burst accounting) */
     tank_emit(TEV_TAP, -1);
     if (t->startled) {                              /* chasing: keep them spooked */
         t->startle_x = x; t->startle_y = y; t->startle_cooldown = STARTLE_COOLDOWN;
         for (int i = 0; i < N_FISH_SLOTS; i++) if (tank_swims(t, i)) t->fish[i].stress = fminf(10, t->fish[i].stress + 0.6f);
         spook_visitors(t, x, y);
         shrimp_scatter(t, x, y, STARTLE_RADIUS);
-    } else if (t->tap_count >= 3) tank_startle(t, x, y);   /* aggressive: engage */
+    }
 }
+
+void tank_touch_tap(tank_t *t, float x, float y) {
+    tank_touch_tap_once(t, x, y);
+    if (t->tool != TOOL_HAND) return;
+    if (y - tank_glass_top(x) < FEED_ZONE_Y) return;   /* surface: fed, nothing to burst */
+    if (t->tap_burst_t > TAP_WINDOW) t->tap_count = 0;
+    t->tap_count++; t->tap_burst_t = 0; t->tap_x = x; t->tap_y = y;
+    if (t->tap_count == 1) t->tap_lit = t->press_known ? t->press_lit : !t->night;   /* (0.4.4) the light before this burst's first PRESS */
+    t->press_known = false;
+    if (!t->startled && t->tap_count >= 3) tank_startle(t, x, y);   /* aggressive: engage */
+}
+
+/* the explicit App light verb: the phone owns the double-tap judgement, so the
+ * board settles the light directly. MANUAL flips the kept light (and marks the
+ * lights-out notice once); AUTO pushes the idle rule over its threshold in the
+ * direction the current light points - lit goes dark, dark wakes up. */
+void tank_light_toggle(tank_t *t) {
+    if (!t->light_auto) {
+        t->light_manual_off = !t->light_manual_off;
+        if (t->light_manual_off) t->light_tip_seen = true;
+    } else if (!t->night) {
+        t->idle_s = (float)t->light_idle_s + 1;
+        t->still_hush = STILL_HUSH_S;
+    } else {
+        t->idle_s = 0;
+    }
+}
+
+/* the explicit App startle verb: the public wrapper over the engine's spook. */
+void tank_startle_at(tank_t *t, float x, float y) { tank_startle(t, x, y); }
 
 /* per-frame bookkeeping for the touch state machine */
 static void touch_tick(tank_t *t, float dt) {

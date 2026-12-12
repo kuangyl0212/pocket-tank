@@ -482,6 +482,24 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         jb_put(&b, "{\"act\":%d}", ui_port_take_action());
         *page = UI_PAGE_TANK;
         rc = UI_OK;
+    } else if (!strcmp(verb, "light")) {
+        /* the explicit light verb: the phone owns the double-tap judgement;
+         * the board settles the light directly, no burst counting. */
+        tank_light_toggle(t);
+        jb_t b; jb_init(&b, out, cap);
+        jb_put(&b, "{}");
+        *page = UI_PAGE_TANK;
+        rc = UI_OK;
+    } else if (!strcmp(verb, "startle")) {
+        /* the explicit spook verb: the App grouped the three taps; the board
+         * just spooks the school at the mapped point. */
+        long x, y;
+        if (!parse_panel_xy(arg, &x, &y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (!ui_port_panel_startle(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        jb_t b; jb_init(&b, out, cap);
+        jb_put(&b, "{}");
+        *page = UI_PAGE_TANK;
+        rc = UI_OK;
     } else if (!strcmp(verb, "tool")) {
         const char *v = arg;
         while (*v == ' ') v++;

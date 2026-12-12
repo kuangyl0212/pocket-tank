@@ -311,7 +311,7 @@ int touch_ui_tap(touch_ui_t *u, tank_t *t, float x, float y, bool quick, bool st
                                                          (ft3168:1346-1348): no feed, no burst */
         return TOUCH_UI_CARD_CLOSE;
     } else {
-        tank_touch_tap(t, x, y);
+        tank_touch_tap_once(t, x, y);   /* remote: one click, no local burst count */
         return TOUCH_UI_TAP;
     }
     return u->sel >= 0 ? TOUCH_UI_CARD_OPEN : TOUCH_UI_CARD_CLOSE;
@@ -401,7 +401,7 @@ int touch_ui_end(touch_ui_t *u, tank_t *t, float x, float y) {
 
 int touch_ui_knock(touch_ui_t *u, tank_t *t, float x, float y) {
     (void)u;
-    tank_touch_tap(t, x, y);
+    tank_touch_tap_once(t, x, y);   /* remote: one knock, no local burst count */
     return TOUCH_UI_TAP;
 }
 

@@ -1479,6 +1479,7 @@ bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y) { (void)t; (void)p
 bool ui_port_panel_drag(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
 bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
 bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
+bool ui_port_panel_startle(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return false; }
 int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y) { (void)t; (void)panel_x; (void)panel_y; return TOUCH_UI_NONE; }
 bool ui_port_set_tool(tank_t *t, int tool) { tank_set_tool(t, tool); return true; }
 int  ui_port_selected_card(void) { return touch_port_selected(); }

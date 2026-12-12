@@ -1404,6 +1404,18 @@ void  tank_quarter_to_upright(int q, float *x, float *y);
 #endif
 void  tank_touch_hold(tank_t *t, float x, float y);
 void  tank_touch_tap(tank_t *t, float x, float y);
+/* tank_touch_tap_once: one click without the burst accounting. The remote
+ * companion path (ui tap / knock) classifies gestures on the phone, so a run
+ * of these taps never adds up to a local double-tap or three-tap spook; the
+ * burst bookkeeping and the third-tap startle stay in tank_touch_tap for the
+ * local touch ports and the sim. */
+void  tank_touch_tap_once(tank_t *t, float x, float y);
+/* the explicit App light verb: MANUAL flips light_manual_off (and marks the
+ * lights-out notice); AUTO pushes the idle rule over its threshold in the
+ * direction the current light points. */
+void  tank_light_toggle(tank_t *t);
+/* the explicit App startle verb: the public wrapper over the engine's spook. */
+void  tank_startle_at(tank_t *t, float x, float y);
 /* tank_touch_drag: call EVERY FRAME while a finger is down at x,y (moving or
  * not; tank.c tracks travel). Once a stroke has moved far enough it becomes a
  * WIPE: algae cells along the path are squeegeed clean. A mostly-HORIZONTAL

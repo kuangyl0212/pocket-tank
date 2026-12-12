@@ -542,6 +542,39 @@ static int selftest_touch_verbs(void) {
     return fails - start;
 }
 
+/* Task 7: the App owns gesture grouping; the board executes one click per line.
+ * Three remote taps must move neither the light nor the spook - no local
+ * multi-tap judgement here. `ui light` settles the light; `ui startle x y`
+ * spooks the school at the mapped point. */
+static int selftest_light_startle(void) {
+    int start = fails;
+    fresh_tank();
+    char resp[MAX_RESP];
+    int page, err;
+
+    /* (a) three single remote taps: no light flip, no startle, no burst count */
+    bool lit0 = T.night;
+    for (int i = 0; i < 3; i++) tank_touch_tap_once(&T, 200, 200);
+    for (int i = 0; i < 60; i++) tank_tick(&T, 1.0f / 60.0f, advisor_rules);
+    CHECK(T.night == lit0, "three single taps did not move the light");
+    CHECK(!T.startled, "three single taps did not startle on their own");
+    CHECK(T.tap_count == 0, "remote taps do not enter the burst count");
+
+    /* (b) `ui light` settles the light the other way */
+    int rc = ui_state_dispatch(&T, "light", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "ui light accepted");
+    CHECK(page == UI_PAGE_TANK, "ui light targets the tank page");
+    for (int i = 0; i < 60; i++) tank_tick(&T, 1.0f / 60.0f, advisor_rules);
+    CHECK(T.night != lit0, "ui light settled the light");
+
+    /* (c) `ui startle 120 120` spooks the school at the mapped point */
+    fresh_tank();
+    rc = ui_state_dispatch(&T, "startle 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "ui startle accepted");
+    CHECK(T.startled, "ui startle startled the school");
+    return fails - start;
+}
+
 static int selftest_extra(void) {
     int start = fails;
     char resp[MAX_RESP], buf[MAX_RESP];
@@ -652,6 +685,7 @@ int selftest_ui_state(void) {
     fails += selftest_touch();
     fails += selftest_companion_gestures();
     fails += selftest_touch_verbs();
+    fails += selftest_light_startle();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

@@ -87,6 +87,9 @@ bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y);
 /* `ui knock`: a straight water tap - feed / light burst / startle judged by
  * tank_touch_tap; no card, fish or critter hit-test. */
 bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y);
+/* `ui startle`: the App-classified three-tap spook at the mapped panel point;
+ * the board never judges the burst itself. */
+bool ui_port_panel_startle(tank_t *t, int panel_x, int panel_y);
 /* `ui card`: card buttons only. Returns a TOUCH_UI_* action code, or
  * TOUCH_UI_NONE when nothing was hit. */
 int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y);

@@ -95,6 +95,13 @@ bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) {
     return true;
 }
 
+bool ui_port_panel_startle(tank_t *t, int panel_x, int panel_y) {
+    int wx, wy;
+    if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    tank_startle_at(t, (float)wx, (float)wy);
+    return true;
+}
+
 int ui_port_panel_card(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return TOUCH_UI_NONE;
