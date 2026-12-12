@@ -30,4 +30,8 @@ void ble_tank_offer(const tank_t *t);
  * CCCD. No-op when there is no subscriber or no connection. */
 void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool subscribed);
 
+/* Snapshot frames notified on the TANK characteristic in the current stat
+ * window (diagnostic readout; reset with the window). */
+uint32_t ble_tank_stat_ok_frames(void);
+
 #endif

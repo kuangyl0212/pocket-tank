@@ -43,6 +43,25 @@ int main(void) {
     assert(remote_lines_pop(&r, out, sizeof out) && strcmp(out, "ui tap 9 9") == 0);
     assert(!remote_lines_pop(&r, out, sizeof out));
 
+    /* A framed message without a trailing newline: flush closes the partial
+     * line so the command is not silently dropped. */
+    remote_lines_feed(&r, (const uint8_t *)"brain status", (int)strlen("brain status"));
+    remote_lines_flush(&r);
+    assert(remote_lines_pop(&r, out, sizeof out) && strcmp(out, "brain status") == 0);
+    assert(!remote_lines_pop(&r, out, sizeof out));
+
+    /* Two commands in one chunk; the second lacks the trailing newline. */
+    const char *framed = "link ip\nui tap 5 5";
+    remote_lines_feed(&r, (const uint8_t *)framed, (int)strlen(framed));
+    remote_lines_flush(&r);
+    assert(remote_lines_pop(&r, out, sizeof out) && strcmp(out, "link ip") == 0);
+    assert(remote_lines_pop(&r, out, sizeof out) && strcmp(out, "ui tap 5 5") == 0);
+    assert(!remote_lines_pop(&r, out, sizeof out));
+
+    /* Flush on an empty accumulator is a no-op. */
+    remote_lines_flush(&r);
+    assert(!remote_lines_pop(&r, out, sizeof out));
+
     printf("remote-ring: ok\n");
     return 0;
 }

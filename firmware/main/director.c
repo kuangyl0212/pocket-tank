@@ -47,6 +47,12 @@ bool net_port_ip(char *out, size_t cap);
 #include "audio.h"
 #include "notice.h"
 #include "wifi_console.h"
+#include "brain_cmd.h"
+#include "brain_cred.h"
+#include "net_remote.h"
+#if CONFIG_POCKET_TANK_WIFI
+#include "net_brain.h"
+#endif
 #include "net_llm.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -90,9 +96,38 @@ static int  con_read(uint8_t *p, int n) { return usb_serial_jtag_read_bytes(p, n
 #endif
 
 static const char *TAG = "director";
-/* Task 13a: a WIFI| reply line rides the existing tee (TAG "director"); the
- * console owns the line, this just hands it to the BLE OUT/log path. */
-static void director_wifi_out(const char *line, void *ctx) { (void)ctx; ESP_LOGI(TAG, "%s", line); }
+/* Task 13a: a WIFI|/BRAIN|/LINK| reply line rides the existing tee (TAG
+ * "director"); the console owns the line. The BLE/log path keeps the ESP_LOGI
+ * tee; the TCP companion stream gets the pure line through net_remote_reply so
+ * the App parser matches the line prefix directly (the tee log line carries an
+ * `I (ms) director:` prefix the parser cannot strip). */
+static void director_wifi_out(const char *line, void *ctx) {
+    (void)ctx;
+    ESP_LOGI(TAG, "%s", line);
+    net_remote_reply(line, (int)strlen(line));
+}
+/* Brain provisioning: bridge the parser's injected store to the NVS setters;
+ * only the two provisioning keys are accepted. */
+static bool brain_cred_store_cb(const char *key, const char *value) {
+    if (!strcmp(key, "token")) return brain_cred_set(value);
+    if (!strcmp(key, "name"))  return brain_cred_set_name(value);
+    return false;
+}
+/* Fill the `brain status` snapshot from the board facts. The goal id maps to its
+ * name here (the only id->name translation); the parser stays host-testable.
+ * Non-WIFI builds report the empty defaults: no token, nothing requested, `-`. */
+static void brain_status_cb(brain_status_t *st) {
+    memset(st, 0, sizeof *st);
+    st->http = 0; st->ms = -1; st->age_s = -1;
+#if CONFIG_POCKET_TANK_WIFI
+    net_brain_stats_t s;
+    net_brain_stats(&s);
+    st->have_token = brain_cred_has();
+    st->ok = s.ok; st->fail = s.fail; st->http = s.http;
+    st->ms = s.ms; st->age_s = s.age_s;
+    st->goal = (s.goal >= 0 && s.goal < GOAL_COUNT) ? GOAL_NAMES[s.goal] : NULL;
+#endif
+}
 static void *pk_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }   /* (pkcheck's scratch frame) */
 static void pk_free(void *p) { heap_caps_free(p); }
 
@@ -202,7 +237,9 @@ static int stage_of(const char *s) {
     return -1;
 }
 static bool s_ok;
-static char s_line[96];
+/* serial console line: DIRECTOR_LINE_CAP = longest legal command (the brain
+ * provisioning line, 109 content bytes + NUL) + slack; see director.h. */
+static char s_line[DIRECTOR_LINE_CAP];
 static int  s_len;
 
 static int find_fish(const tank_t *t, const char *s) {
@@ -362,24 +399,33 @@ static void rp_pin(tank_t *t) {
 static void run(tank_t *t, char *line) {
     if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
     if (net_llm_handle(line, director_wifi_out, NULL)) return;         /* Task 13c: board-direct chat (llm url/key/model/show, chat <text>) */
+    if (brain_cmd_handle(line, brain_cred_store_cb, brain_status_cb, director_wifi_out, NULL)) return;  /* `brain status` / `brain token <hex> [name]` */
     /* Task 11: the companion link's own verbs, reachable from the serial console,
        BLE and TCP alike. The token rides this reply only - never a normal log line. */
     if (!strncmp(line, "link ", 5)) {
         const char *rest = line + 5;
+        char link[96];
         if (!strcmp(rest, "token")) {
-            ESP_LOGI(TAG, "LINK|token|%s", net_remote_token());
+            snprintf(link, sizeof link, "LINK|token|%s", net_remote_token());
+            director_wifi_out(link, NULL);
         } else if (!strcmp(rest, "token reset")) {
             net_remote_token_reset();
-            ESP_LOGI(TAG, "LINK|token|%s", net_remote_token());
+            snprintf(link, sizeof link, "LINK|token|%s", net_remote_token());
+            director_wifi_out(link, NULL);
         } else if (!strcmp(rest, "ip")) {
             char ip[32];
 #if CONFIG_POCKET_TANK_REMOTE
-            if (net_port_ip(ip, sizeof ip)) ESP_LOGI(TAG, "LINK|ip|%s|%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
-            else ESP_LOGI(TAG, "LINK|ip|none|0");
+            if (net_port_ip(ip, sizeof ip))
+                snprintf(link, sizeof link, "LINK|ip|%s|%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
+            else
+                snprintf(link, sizeof link, "LINK|ip|none|0");
 #else
-            if (net_port_ip(ip, sizeof ip)) ESP_LOGI(TAG, "LINK|ip|%s|0", ip);
-            else ESP_LOGI(TAG, "LINK|ip|none|0");
+            if (net_port_ip(ip, sizeof ip))
+                snprintf(link, sizeof link, "LINK|ip|%s|0", ip);
+            else
+                snprintf(link, sizeof link, "LINK|ip|none|0");
 #endif
+            director_wifi_out(link, NULL);
         }
         return;
     }

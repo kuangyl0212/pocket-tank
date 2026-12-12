@@ -18,6 +18,21 @@ void remote_lines_init(remote_lines_t *r) {
     r->discarding = false;
 }
 
+/* Queue the current accumulator as one complete line; drop-oldest when full. */
+static void push_line(remote_lines_t *r) {
+    if (r->count == REMOTE_LINE_SLOTS) {
+        r->head = (r->head + 1) % REMOTE_LINE_SLOTS;   /* drop oldest */
+        r->count--;
+        r->overflow = true;
+    }
+    int s = (r->head + r->count) % REMOTE_LINE_SLOTS;
+    memcpy(r->slots[s], r->acc, (size_t)r->alen);
+    r->slots[s][r->alen] = '\0';
+    r->slen[s] = r->alen;
+    r->count++;
+    r->alen = 0;
+}
+
 void remote_lines_feed(remote_lines_t *r, const uint8_t *data, int n) {
     for (int i = 0; i < n; i++) {
         char ch = (char)data[i];
@@ -26,17 +41,7 @@ void remote_lines_feed(remote_lines_t *r, const uint8_t *data, int n) {
                 r->discarding = false;   /* the dropped line ends here, silently */
                 r->alen = 0;
             } else if (r->alen > 0) {
-                if (r->count == REMOTE_LINE_SLOTS) {
-                    r->head = (r->head + 1) % REMOTE_LINE_SLOTS;   /* drop oldest */
-                    r->count--;
-                    r->overflow = true;
-                }
-                int s = (r->head + r->count) % REMOTE_LINE_SLOTS;
-                memcpy(r->slots[s], r->acc, (size_t)r->alen);
-                r->slots[s][r->alen] = '\0';
-                r->slen[s] = r->alen;
-                r->count++;
-                r->alen = 0;
+                push_line(r);
             }                       /* consecutive newlines count as one */
         } else if (r->discarding) {
             /* still inside the over-long line: swallow */
@@ -48,6 +53,19 @@ void remote_lines_feed(remote_lines_t *r, const uint8_t *data, int n) {
             r->alen = 0;
         }
     }
+}
+
+/* Flush a partial line at the end of a framed message: a LINE frame is one
+ * command even when the client omits the trailing newline. The accumulator's
+ * remainder is queued as a complete line; an empty (or discarded) line is
+ * dropped silently. Call after remote_lines_feed for each frame. */
+void remote_lines_flush(remote_lines_t *r) {
+    if (r->discarding) {
+        r->discarding = false;
+        r->alen = 0;
+        return;
+    }
+    if (r->alen > 0) push_line(r);
 }
 
 bool remote_lines_pop(remote_lines_t *r, char *out, int cap) {

@@ -6,6 +6,11 @@
 #pragma once
 #include <stdint.h>
 #include "tank.h"
+/* serial console accumulator: longest legal command is the brain provisioning
+ * line (`brain token ` 12 + 64 hex + 1 space + 32-char name = 109 content bytes)
+ * plus NUL; the buffer holds that with slack. Kept here so the host gate can
+ * assert the longest brain line never overflows it. */
+#define DIRECTOR_LINE_CAP 160
 void director_init(void);
 void director_early(void);       /* the top of app_main: the console + Improv answered through the boot (the installer page's 1.5 s) */
 void director_poll(tank_t *t);   /* once per frame, from the tank task; t = NULL in update mode (wifi / ota commands only) */

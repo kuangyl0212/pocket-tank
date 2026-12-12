@@ -7,13 +7,16 @@
  * does not run the local model — it POSTs the encoded state line to the cloud
  * /decide endpoint and parses the 4-field reply JSON.
  *
- * Privacy: the brain key goes into the X-Brain-Key header only, inside the
- * worker; it is never written to a log, a reply line, or an error message.
- * The state line is not a secret; the key is not the state.
+ * Privacy: the per-device token goes into the X-Device-Token header only,
+ * inside the worker; it is read fresh from NVS for every request and is never
+ * written to a log, a reply line, or an error message. The state line is not
+ * a secret; the token is not the state.
  */
 #include "net_brain.h"
 #include "update.h"
 #include "advisor_core.h"
+#include "brain_cred.h"
+#include "brain_reply.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -46,32 +49,42 @@ static bool g_pending[N_FISH_SLOTS]; static int g_next;
 static uint8_t g_gen, g_req_gen, g_resp_gen;
 static int64_t g_ready_at_us; static bool g_ready_cache;
 static int64_t g_bad_last_us;
+/* outcome counters for the status line / `brain status`; all read and written
+ * under g_mx (no second lock). g_http 0 = never requested, -1 = transport
+ * failure; g_last_us -1 when no request has ended yet. */
+static unsigned g_ok, g_fail;
+static int g_http = 0, g_goal = -1, g_ms = -1;
+static int64_t g_last_us = -1;
 
-/* ---- reply parsing: two small helpers over the JSON line, no cJSON.
- * Robust to spaces and key order: strstr the quoted key, skip to ':', convert. */
-static int field_int(const char *body, const char *key) {
-    char pat[24]; snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(body, pat);
-    if (!p) return -1;
-    p = strchr(p, ':');
-    if (!p) return -1;
-    return atoi(p + 1);
+/* reply body collected by the HTTP event handler. Only one request is in
+ * flight at a time, so the worker-local context is safe to pass as
+ * user_data. The http client reads and delivers the body in ON_DATA chunks
+ * during perform(); reading again afterwards returns 0 (complete), so the
+ * buffer is filled here and parsed once after perform. */
+struct brain_body { char *buf; size_t cap; size_t len; };
+
+static esp_err_t brain_http_event(esp_http_client_event_t *evt) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->user_data) {
+        struct brain_body *b = evt->user_data;
+        size_t space = b->cap > 0 ? b->cap - 1 - b->len : 0;
+        size_t n = evt->data_len < (int)space ? (size_t)evt->data_len : space;
+        if (n > 0) {
+            memcpy(b->buf + b->len, evt->data, n);
+            b->len += n;
+            b->buf[b->len] = '\0';
+        }
+    }
+    return ESP_OK;
 }
 
-static float field_float(const char *body, const char *key) {
-    char pat[24]; snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(body, pat);
-    if (!p) return -1.0f;
-    p = strchr(p, ':');
-    if (!p) return -1.0f;
-    return (float)atof(p + 1);
-}
-
-static void bad_reply_throttled(const char *why) {
+static void bad_reply_throttled(const char *why, const char *body) {
     int64_t now = esp_timer_get_time();
     if (now - g_bad_last_us < BAD_REPLY_GAP_US) return;
     g_bad_last_us = now;
-    ESP_LOGW(TAG, "cloud brain reply %s; keeping the last goal", why);
+    /* the reply body carries no state or token; the first 96 bytes keep the
+     * refusal diagnosable without dumping the whole reply. */
+    ESP_LOGW(TAG, "cloud brain reply %s; body %.96s; keeping the last goal",
+             why, body ? body : "");
 }
 
 static void worker(void *arg) {
@@ -87,50 +100,57 @@ static void worker(void *arg) {
         goal_t g = { .id = GOAL_COUNT, .urgency = 0, .confidence = 1.0f, .runner_up = GOAL_COUNT };
         bool ok = false;
         char body[BRAIN_BODY_CAP]; body[0] = 0;
+        struct brain_body body_ctx = { .buf = body, .cap = sizeof body, .len = 0 };
+        char token[BRAIN_TOKEN_LEN + 1] = {0};
+        char device_id[13] = {0};
+        char device_name[BRAIN_NAME_LEN + 1] = {0};
+        bool have_token = brain_cred_get(token);   /* fresh from NVS for this request */
 
         esp_http_client_config_t cfg = {
             .url = CONFIG_POCKET_TANK_BRAIN_URL,
             .method = HTTP_METHOD_POST,
             .timeout_ms = BRAIN_TIMEOUT_MS,
             .disable_auto_redirect = false,
+            .event_handler = brain_http_event,
+            .user_data = &body_ctx,
         };
         esp_http_client_handle_t c = esp_http_client_init(&cfg);
-        if (c) {
+        int status = 0;   /* 0: perform failed; a non-zero value is the HTTP code */
+        if (c && have_token) {
+            brain_cred_device_id(device_id);
             esp_http_client_set_header(c, "Content-Type", "text/plain");
-            esp_http_client_set_header(c, "X-Brain-Key", CONFIG_POCKET_TANK_BRAIN_KEY);  /* header only; never logged */
+            esp_http_client_set_header(c, "X-Device-Id", device_id);
+            esp_http_client_set_header(c, "X-Device-Token", token);   /* header only; never logged */
+            if (brain_cred_name(device_name) && device_name[0])
+                esp_http_client_set_header(c, "X-Device-Name", device_name);
             esp_http_client_set_post_field(c, st, strlen(st));
             esp_err_t e = esp_http_client_perform(c);
-            int status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
-            if (status == 200) {
-                int off = 0, r;
-                while (off < (int)sizeof body - 1 &&
-                       (r = esp_http_client_read(c, body + off, sizeof body - 1 - off)) > 0) off += r;
-                body[off] = 0;
-            }
+            status = e == ESP_OK ? esp_http_client_get_status_code(c) : 0;
+            /* body filled by brain_http_event's ON_DATA chunks; perform leaves
+             * the stream complete, so no post-perform read loop is needed. */
             esp_http_client_cleanup(c);
 
+            /* non-200: throttled 60 s, no body / token / request line in the log. */
+            if (status != 200)
+                bad_reply_throttled(status == 401 ? "unauthorized: token rejected" : "http reply not 200", "");
+
             if (status == 200) {
-                int goal = field_int(body, "goal");
-                float urg = field_float(body, "urgency");
-                float conf = field_float(body, "confidence");
-                int runner_up = field_int(body, "runner_up");
-                if (goal < 0 || goal >= GOAL_COUNT) {
-                    bad_reply_throttled("goal out of range");
-                } else if (!isfinite(urg) || urg < 0.0f || urg > 9.0f) {
-                    bad_reply_throttled("urgency out of range");
-                } else if (!isfinite(conf) || conf < 0.0f || conf > 1.0f) {
-                    bad_reply_throttled("confidence out of range");
-                } else if (runner_up < 0 || runner_up > GOAL_COUNT) {
-                    bad_reply_throttled("runner_up out of range");
-                } else {
-                    g.id = (goal_id_t)goal;
-                    g.urgency = urg;
-                    g.confidence = conf;
-                    g.runner_up = (goal_id_t)runner_up;
+                const char *reason = NULL;
+                goal_t parsed = { .id = GOAL_COUNT, .urgency = 0, .confidence = 1.0f, .runner_up = GOAL_COUNT };
+                if (brain_reply_parse(body, &parsed, &reason)) {
+                    g = parsed;
                     ok = true;
+                } else {
+                    bad_reply_throttled(reason ? reason : "reply refused", body);
                 }
             }
+        } else if (c) {
+            esp_http_client_cleanup(c);
+            bad_reply_throttled("no device token", "");   /* no stored token: no request, keep the last goal */
         }
+        memset(token, 0, sizeof token);
+        memset(device_id, 0, sizeof device_id);
+        memset(device_name, 0, sizeof device_name);
 
         int64_t dt = esp_timer_get_time() - t0;
         if (ok) {
@@ -141,6 +161,14 @@ static void worker(void *arg) {
         xSemaphoreTake(g_mx, portMAX_DELAY);
         if (ok) { g_resp_goal = g; g_resp_fish = fish; g_resp_gen = gen; }
         g_busy = false;
+        if (!have_token) {
+            g_fail++;   /* no request issued: http/goal/ms/age keep the last values */
+        } else {
+            if (ok) { g_ok++; g_goal = (int)g.id; } else { g_fail++; }
+            g_http = status ? status : -1;
+            g_ms = (int)(dt / 1000);
+            g_last_us = t0 + dt;
+        }
         xSemaphoreGive(g_mx);
     }
 }
@@ -167,9 +195,21 @@ bool net_brain_ready(void) {
     int64_t now = esp_timer_get_time();
     if (now - g_ready_at_us < READY_CACHE_US) return g_ready_cache;
     char ip[32];
-    g_ready_cache = net_port_ip(ip, sizeof ip);
+    bool have_ip = net_port_ip(ip, sizeof ip);
+    g_ready_cache = have_ip && brain_cred_has();   /* no token: fall back before any request */
     g_ready_at_us = now;
     return g_ready_cache;
+}
+
+void net_brain_stats(net_brain_stats_t *out) {
+    if (!out) return;
+    out->ok = 0; out->fail = 0; out->http = 0; out->goal = -1; out->ms = -1; out->age_s = -1;
+    if (g_mx == NULL) return;   /* worker never started: the all-zero / -1 defaults stand */
+    xSemaphoreTake(g_mx, portMAX_DELAY);
+    out->ok = g_ok; out->fail = g_fail; out->http = g_http;
+    out->goal = g_goal; out->ms = g_ms;
+    out->age_s = g_last_us < 0 ? -1 : (int)((esp_timer_get_time() - g_last_us) / 1000000);
+    xSemaphoreGive(g_mx);
 }
 
 void net_brain_boot_join(void) {

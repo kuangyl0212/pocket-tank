@@ -31,6 +31,7 @@ typedef struct {
 
 void remote_lines_init(remote_lines_t *r);                       /* drop everything */
 void remote_lines_feed(remote_lines_t *r, const uint8_t *data, int n);
+void remote_lines_flush(remote_lines_t *r);                      /* flush a partial line after one framed message */
 bool remote_lines_pop(remote_lines_t *r, char *out, int cap);     /* next complete line, NUL-terminated; half lines stay */
 bool remote_lines_overflow_take(remote_lines_t *r);               /* read and clear the overflow flag */
 

@@ -152,6 +152,22 @@ static void notify_handle(uint16_t handle, const char *s, int n) {
     }
 }
 
+/* TCP-companion routing: the Wi-Fi link carries STAT / EVT JSON over the shared
+ * LINE stream, so the App router needs the same prefix the BLE characteristic
+ * UUIDs gave for free. BLE keeps the bare payload on its own STAT/EVT handle;
+ * these only prepend the wire prefix on the TCP branch. net_remote_reply strips
+ * any trailing newline itself. */
+static void remote_stat_reply(const char *json) {
+    char line[192];
+    int n = snprintf(line, sizeof line, "STAT|%s\n", json);
+    if (n > 0) net_remote_reply(line, n);
+}
+static void remote_evt_reply(const char *line, int len) {
+    char buf[BLE_BRIDGE_CAP];
+    int n = snprintf(buf, sizeof buf, "EVT|%.*s", len, line);
+    if (n > 0) net_remote_reply(buf, n);
+}
+
 /* ---- GATT ---- */
 static int cmd_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     (void)conn; (void)attr; (void)arg;
@@ -489,8 +505,11 @@ void ble_bridge_poll(tank_t *t) {
     }
 
     /* scene mirror (Task E1): motion 'M' ~10 Hz, slow snapshot 'S' 1 Hz, both
-     * snapshot-style so a lost notify self-heals on the next one */
-    if (s_scene_notify) {
+     * snapshot-style so a lost notify self-heals on the next one. Yields to the
+     * active Wi-Fi transport: while a TCP READY link owns the tank snapshot the
+     * BLE scene mirror stays silent (no dual-source state); STAT/EVT/LINE and
+     * the link heartbeat keep running. */
+    if (s_scene_notify && !net_remote_active()) {
         int64_t now = esp_timer_get_time();
         if (now - s_scene_motion_last >= 100000) {
             s_scene_motion_last = now;
@@ -510,7 +529,10 @@ void ble_bridge_poll(tank_t *t) {
 
     s_frames++;                                                    /* 1 Hz stat */
     int64_t now = esp_timer_get_time();
-    if (s_stat_notify && now - s_stat_last >= 1000000) {
+    /* Fire on a BLE subscription, or whenever the TCP companion is READY: the
+     * Wi-Fi link carries STAT over its own LINE stream and must not depend on a
+     * BLE subscriber being present. */
+    if ((s_stat_notify || net_remote_active()) && now - s_stat_last >= 1000000) {
         int f = t->n_fish;
         float hu = 0;
         for (int i = 0; i < f; i++) hu += t->fish[i].hunger;
@@ -525,7 +547,7 @@ void ble_bridge_poll(tank_t *t) {
                       fps, brightness_level(), audio_port_volume());
         s_frames = 0;
         s_stat_last = now;
-        if (net_remote_active()) net_remote_reply(s_last_stat, (int)strlen(s_last_stat));
+        if (net_remote_active()) remote_stat_reply(s_last_stat);
         else notify_handle(s_stat_handle, s_last_stat, (int)strlen(s_last_stat));
     }
 
@@ -536,7 +558,7 @@ void ble_bridge_poll(tank_t *t) {
         const int len = ble_event_notice_step(&s_evt_notice, notice_current(),
                                               esp_timer_get_time(), line, (int)sizeof line);
         if (len > 0) {
-            if (net_remote_active()) net_remote_reply(line, len);
+            if (net_remote_active()) remote_evt_reply(line, len);
             else notify_handle(s_evt_handle, line, len);
         }
     }
@@ -550,7 +572,7 @@ void ble_bridge_poll(tank_t *t) {
                         touch_port_battery(), touch_port_touch_lock(), t->night,
                         esp_timer_get_time(), line, (int)sizeof line);
         if (len > 0) {
-            if (net_remote_active()) net_remote_reply(line, len);
+            if (net_remote_active()) remote_evt_reply(line, len);
             else notify_handle(s_evt_handle, line, len);
         }
     }
@@ -566,7 +588,7 @@ void ble_bridge_event_sd(int n) {
     char line[48];
     const int len = ble_event_sd(line, (int)sizeof line, n);
     if (len > 0) {
-        if (net_remote_active()) net_remote_reply(line, len);
+        if (net_remote_active()) remote_evt_reply(line, len);
         else notify_handle(s_evt_handle, line, len);
     }
 }
@@ -583,7 +605,7 @@ void ble_bridge_event_sound(int cue, int pitch_q8, bool start) {
     const int len = ble_event_sound(line, (int)sizeof line, SND_CUES[cue].name,
                                     pitch_q8, (int)SND_CUES[cue].gain_q8, !start);
     if (len > 0) {
-        if (net_remote_active()) net_remote_reply(line, len);
+        if (net_remote_active()) remote_evt_reply(line, len);
         else notify_handle(s_evt_handle, line, len);
     }
 }

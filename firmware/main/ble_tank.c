@@ -129,6 +129,8 @@ void ble_tank_offer(const tank_t *t) {
     }
 }
 
+uint32_t ble_tank_stat_ok_frames(void) { return s_ok_frames; }
+
 /* per 30 s: tally the frames notified vs dropped, then clear the counters.
  * A stat line rides the serial console only; the app gets the frames. */
 static void frame_stat_log(uint32_t now_ms) {

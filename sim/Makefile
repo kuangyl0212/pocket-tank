@@ -445,6 +445,13 @@ remote-ring-test:
 	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/remote_ring_host.c ../firmware/main/remote_ring.c -o build/remote-ring-test
 	./build/remote-ring-test
 
+# Companion send outcome: w=0 drops the frame and keeps the link; a half frame
+# on the wire (partial) closes once; the header is inline-only, no IDF deps.
+remote-send-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/net_remote_send_host.c -o build/remote-send-test
+	./build/remote-send-test
+
 # Task 1: the compact BLE event lines (sd/nt/nx) and the notice heartbeat state
 # machine. Plain gcc, no SDL: firmware/main/ble_event.c beside its host test.
 ble-event-test:
@@ -533,6 +540,33 @@ net-llm-test:
 	$(CC) $(NET_LLM_CFLAGS) $(NET_LLM_SRCS) -o build/net-llm-test -lm
 	./build/net-llm-test
 
+# Per-device brain token/name pure parser: token/name validation, the exact
+# BRAIN| reply lines and the untouched-store reject paths. Plain gcc, no IDF.
+BRAIN_TOKEN_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_TOKEN_SRCS := selftest_brain_token.c ../common/brain_token.c ../common/brain_cmd.c
+brain-token-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_TOKEN_CFLAGS) $(BRAIN_TOKEN_SRCS) -o build/brain-token-test -lm
+	./build/brain-token-test
+
+# The pure `brain status` reply snapshot: injected status callback, goal `-`
+# default and the field formatting. Plain gcc, no net_brain/tank dependency.
+BRAIN_STATUS_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_STATUS_SRCS := selftest_brain_status.c ../common/brain_token.c ../common/brain_cmd.c
+brain-status-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_STATUS_CFLAGS) $(BRAIN_STATUS_SRCS) -o build/brain-status-test -lm
+	./build/brain-status-test
+
+# The pure /decide reply body parser: goal/urgency/confidence/runner_up ranges,
+# empty/whitespace body and the reason strings. Plain gcc, no IDF.
+BRAIN_REPLY_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_REPLY_SRCS := selftest_brain_reply.c ../common/brain_reply.c
+brain-reply-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_REPLY_CFLAGS) $(BRAIN_REPLY_SRCS) -o build/brain-reply-test -lm
+	./build/brain-reply-test
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test remote-ring-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test remote-ring-test remote-send-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test brain-token-test brain-status-test brain-reply-test
