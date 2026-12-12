@@ -17,11 +17,13 @@
  *   - the client fd is non-blocking and lives in the select() read/write
  *     sets; recv() never blocks the task, so close requests and AUTH/PING
  *     timeouts still run while a client is silent;
- *   - every dead-client path (recv 0, recv error, AUTH failure, AUTH/PING
- *     timeout, send failure) calls close_client() and resets s_client=-1, so
- *     the next connection gets a fresh HELLO;
+ *   - a dead client (recv 0, recv error, bad AUTH, AUTH/PING timeout) calls
+ *     close_client() and resets s_client=-1, so the next connection gets a
+ *     fresh HELLO; a single send failure instead drops that frame and keeps
+ *     the link — close only after TX_FAIL_LIMIT consecutive failures or a
+ *     TX_STALL_MS write stall;
  *   - send_all() waits on select-writable (or yields) on EAGAIN, never busy
- *     spins; a send error marks the connection dead;
+ *     spins; a send error drops the frame but does not by itself kill the link;
  *   - the snapshot mailbox swaps slot/length under the lock only; the PSRAM
  *     memcpy happens outside the critical section (tank task writes the
  *     spare, remote task copies out to a PSRAM staging slot before sending).
@@ -57,6 +59,9 @@
 #ifndef CONFIG_POCKET_TANK_REMOTE_PORT
 #define CONFIG_POCKET_TANK_REMOTE_PORT 8266
 #endif
+#ifndef CONFIG_LWIP_TCP_WND_DEFAULT
+#define CONFIG_LWIP_TCP_WND_DEFAULT 0
+#endif
 
 /* ---- wire types (design §5.4) ---- */
 #define RT_LINE     1
@@ -72,7 +77,10 @@
 #define PING_TIMEOUT_MS       15000
 #define SELECT_SNAP_MS        20     /* a pending snapshot: drain it fast, not 200 ms */
 #define SELECT_IDLE_MS        200
-#define START_MIN_FREE        6144   /* internal bytes needed to start the listener */
+/* The widened LwIP SND_BUF/WND (sdkconfig.supermini-wifi) add ~3 KB of
+ * per-socket internal heap; START_MIN_FREE keeps that on top of the old boot
+ * margin so the listener does not start into a starving heap. */
+#define START_MIN_FREE        9216   /* internal bytes needed to start the listener */
 #define RUN_MIN_FREE          3072   /* below this a connected client is dropped */
 #define RETRY_GATE_MS         30000
 #define REMOTE_STACK          3072
@@ -87,8 +95,14 @@
 #define RX_CAP   (REMOTE_LINE_CAP + 3)
 #define RX_SCRATCH 256
 /* send_all waits this long for the socket to become writable; that deadline
- * is per frame, not per byte. */
-#define SEND_WAIT_MS 200
+ * is per frame, not per byte. 800 ms covers the ~190 ms RTT coex link even
+ * when a 2.7 KB snapshot needs two window rounds. */
+#define SEND_WAIT_MS 800
+/* A single failed send drops that frame only; the link is closed only after
+ * this many consecutive failures, or once this long has passed with no
+ * successful write at all (stall). */
+#define TX_FAIL_LIMIT         5
+#define TX_STALL_MS           5000
 
 static const char *TAG = "net_remote";
 
@@ -132,6 +146,14 @@ static int64_t s_dbg_last_ms;   /* temp diagnostic: 500 ms status cadence */
 static char  s_token[33];
 static bool  s_token_loaded;
 
+/* Send-failure bookkeeping (remote task only). A dropped frame does not kill
+ * the link; only TX_FAIL_LIMIT consecutive failures, or TX_STALL_MS with no
+ * successful write at all, closes the client. */
+static int     s_line_drop;     /* reply LINE frames dropped on send failure */
+static int     s_snap_drop;     /* snapshot frames dropped on send failure */
+static int     s_send_fail;     /* consecutive send failures */
+static int64_t s_last_send_ok_us;
+
 /* RX accumulation (remote task only, guarded by s_mux) */
 static uint8_t s_rx[RX_CAP + 16];
 static size_t  s_rx_len;
@@ -170,7 +192,11 @@ static void token_load(void) {
 
 const char *net_remote_token(void) { token_load(); return s_token; }
 
-void net_remote_token_reset(void) { token_regenerate(); net_remote_disconnect(); }
+void net_remote_token_reset(void) {
+    ESP_LOGI(TAG, "remote: token reset verb: disconnecting link");
+    token_regenerate();
+    net_remote_disconnect();
+}
 
 /* ---- public: tank task side ---- */
 
@@ -222,6 +248,7 @@ void net_remote_post_snapshot(const uint8_t *frame, size_t n) {
 }
 
 void net_remote_disconnect(void) {
+    ESP_LOGI(TAG, "remote: close requested (external disconnect)");
     portENTER_CRITICAL(&s_mux);
     s_close_req = true;
     portEXIT_CRITICAL(&s_mux);
@@ -249,9 +276,9 @@ void net_remote_poll(tank_t *t) {
 /* ---- remote task side: socket, framing, state machine ---- */
 
 /* Non-blocking write. On EAGAIN/EWOULDBLOCK/EINTR wait for writable through
- * select() (a 200 ms deadline per frame) instead of spinning; any other
- * write error, or a writable wait that times out, returns -1: the caller
- * treats the connection as dead. */
+ * select() (an 800 ms deadline per frame) instead of spinning.
+ * Returns 0 on full write; -1 on a hard write error (errno kept); -2 when
+ * the writable wait timed out. The caller drops that frame but keeps the link. */
 static int send_all(int fd, const uint8_t *buf, size_t n) {
     size_t off = 0;
     while (off < n) {
@@ -262,7 +289,10 @@ static int send_all(int fd, const uint8_t *buf, size_t n) {
             FD_ZERO(&ws);
             FD_SET(fd, &ws);
             struct timeval wtv = { .tv_sec = 0, .tv_usec = SEND_WAIT_MS * 1000 };
-            if (select(fd + 1, NULL, &ws, NULL, &wtv) <= 0) return -1;
+            if (select(fd + 1, NULL, &ws, NULL, &wtv) <= 0) {
+                ESP_LOGI(TAG, "remote: send wait timeout waited=%dms", SEND_WAIT_MS);
+                return -2;
+            }
             continue;
         }
         return -1;
@@ -270,14 +300,21 @@ static int send_all(int fd, const uint8_t *buf, size_t n) {
     return 0;
 }
 
+/* Send one framed message. Propagates the send_all code (0 / -1 / -2) and
+ * prints the failure reason, type, length and errno so a dropped frame leaves
+ * a trace on the serial log. */
 static int send_frame(int fd, uint8_t type, const uint8_t *pay, uint16_t len) {
     uint8_t hdr[3];
     hdr[0] = type;
     hdr[1] = (uint8_t)(len & 0xff);
     hdr[2] = (uint8_t)(len >> 8);
-    if (send_all(fd, hdr, 3) < 0) return -1;
-    if (len && send_all(fd, pay, len) < 0) return -1;
-    return 0;
+    int rc = send_all(fd, hdr, 3);
+    if (rc == 0 && len) rc = send_all(fd, pay, len);
+    if (rc != 0) {
+        ESP_LOGI(TAG, "remote: send fail reason=%s type=%d len=%d errno=%d",
+                 rc == -2 ? "tx-timeout" : "tx-err", (int)type, (int)len, errno);
+    }
+    return rc;
 }
 
 /* Locked state detach only: the client fd is parked in s_close_fd and closed
@@ -296,9 +333,27 @@ static void drop_client_locked(void) {
     s_tx_count = 0;
     s_snap_pending = false;
     remote_lines_init(&s_lines);
+    /* Session-scoped failure counters reset on detach. */
+    s_line_drop = 0;
+    s_snap_drop = 0;
+    s_send_fail = 0;
+    s_last_send_ok_us = 0;
 }
 
-static void close_client(void) {
+/* Record one failed frame; bump the consecutive failure count. Returns true
+ * once the consecutive limit or the write stall (no success for TX_STALL_MS)
+ * is hit, so the caller closes the link only on a real outage. */
+static bool send_failure_is_limit(uint8_t type) {
+    if (type == RT_SNAPSHOT) s_snap_drop++; else s_line_drop++;
+    s_send_fail++;
+    int64_t now = esp_timer_get_time();
+    bool stall = s_last_send_ok_us != 0 && now - s_last_send_ok_us >= TX_STALL_MS * 1000;
+    return s_send_fail >= TX_FAIL_LIMIT || stall;
+}
+
+/* Locked detach happens under the mux; the fd is closed outside it. `reason`
+ * names the path that dropped the client and is printed in the trace. */
+static void close_client(const char *reason) {
     int fd;
     portENTER_CRITICAL(&s_mux);
     drop_client_locked();
@@ -311,10 +366,13 @@ static void close_client(void) {
         shutdown(fd, SHUT_RDWR);
         close(fd);
     }
+    ESP_LOGI(TAG, "remote: drop client reason=%s fd=%d", reason, fd);
 }
 
-/* Drain the TX ring into the client (remote task). Returns false when the
- * connection died on a send; close_client has already run. */
+/* Drain the TX ring into the client (remote task). A failed send drops that
+ * frame and keeps the link; the client is closed only when send_failure_is_limit()
+ * reports a real outage (consecutive failures or write stall). Returns false
+ * after that close. */
 static bool drain_tx(int fd) {
     for (;;) {
         portENTER_CRITICAL(&s_mux);
@@ -325,15 +383,21 @@ static bool drain_tx(int fd) {
         s_tx_head = (s_tx_head + 1) % TX_SLOTS;
         s_tx_count--;
         portEXIT_CRITICAL(&s_mux);
-        if (send_frame(fd, RT_LINE, (const uint8_t *)line, (uint16_t)len) < 0) {
-            close_client();
-            return false;
+        if (send_frame(fd, RT_LINE, (const uint8_t *)line, (uint16_t)len) == 0) {
+            s_send_fail = 0;
+            s_last_send_ok_us = esp_timer_get_time();
+            continue;
         }
+        /* frame dropped; stop this round unless the outage limit is hit */
+        if (send_failure_is_limit(RT_LINE)) { close_client("tx-stall"); return false; }
+        return true;
     }
 }
 
 /* Drain the pending snapshot mailbox (remote task). The frame is copied to
- * the PSRAM staging slot before the mailbox slot can rotate again. */
+ * the PSRAM staging slot before the mailbox slot can rotate again. A failed
+ * send clears the stale pending frame only; the link is closed on the same
+ * consecutive/stall limit as drain_tx(). */
 static void drain_snapshot(int fd) {
     int idx;
     size_t len;
@@ -344,9 +408,11 @@ static void drain_snapshot(int fd) {
     portEXIT_CRITICAL(&s_mux);
     if (!s_snap_tx) return;
     memcpy(s_snap_tx, s_snap[idx], len);   /* PSRAM -> PSRAM, outside the lock */
-    if (send_frame(fd, RT_SNAPSHOT, s_snap_tx, (uint16_t)len) < 0) {
-        close_client();
-        return;
+    if (send_frame(fd, RT_SNAPSHOT, s_snap_tx, (uint16_t)len) == 0) {
+        s_send_fail = 0;
+        s_last_send_ok_us = esp_timer_get_time();
+    } else if (send_failure_is_limit(RT_SNAPSHOT)) {
+        close_client("snap-stall");
     }
     portENTER_CRITICAL(&s_mux);
     s_snap_pending = false;
@@ -355,9 +421,13 @@ static void drain_snapshot(int fd) {
 
 static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
     if (type == RT_PING) {
-        if (s_client >= 0 && send_frame(s_client, RT_PONG, NULL, 0) < 0) {
-            close_client();
-            return;
+        if (s_client >= 0) {
+            if (send_frame(s_client, RT_PONG, NULL, 0) < 0) {
+                if (send_failure_is_limit(RT_PONG)) close_client("pong-stall");
+                return;
+            }
+            s_send_fail = 0;
+            s_last_send_ok_us = esp_timer_get_time();
         }
         s_last_ping_us = esp_timer_get_time();
         return;
@@ -373,11 +443,13 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             s_last_ping_us = esp_timer_get_time();
             const char *ok = "{\"ok\":1}";
             if (send_frame(s_client, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok)) < 0) {
-                close_client();
+                if (send_failure_is_limit(RT_LINE)) close_client("auth-ok-stall");
                 return;
             }
+            s_send_fail = 0;
+            s_last_send_ok_us = esp_timer_get_time();
         } else {
-            close_client();   /* bad AUTH: drop the client, free the slot for the next */
+            close_client("bad-auth");   /* bad AUTH: drop the client, free the slot for the next */
         }
         return;
     }
@@ -444,7 +516,7 @@ static void remote_task(void *arg) {
         int64_t now_ms = esp_timer_get_time() / 1000;
 
         if (!net_port_ip(ip, sizeof ip)) {
-            close_client();
+            close_client("ip-lost");
             if (s_listen >= 0) { close(s_listen); s_listen = -1; }
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
@@ -492,8 +564,10 @@ static void remote_task(void *arg) {
         }
         if (now_ms - s_dbg_last_ms >= 500) {
             s_dbg_last_ms = now_ms;
-            ESP_LOGI(TAG, "remote: st=%d rx=%zu sel=%d tx=%d snap=%d lfd=%d cfd=%d",
-                     s_state, s_rx_len, sel, s_tx_count, snap_pending, s_listen, s_client);
+            ESP_LOGI(TAG, "remote: st=%d rx=%zu sel=%d tx=%d snap=%d lfd=%d cfd=%d drop=%d fails=%d wnd=%d",
+                     s_state, s_rx_len, sel, s_tx_count, snap_pending, s_listen, s_client,
+                     s_line_drop + s_snap_drop, s_send_fail,
+                     CONFIG_LWIP_TCP_WND_DEFAULT);
             ESP_LOGI(TAG, "remote: select pre maxfd=%d lfd_in=%d cfd_in=%d cfd_wr=%d",
                      dbg_maxfd, dbg_lfd_in, dbg_cfd_in, dbg_cfd_wr);
         }
@@ -509,7 +583,7 @@ static void remote_task(void *arg) {
                 ESP_LOGI(TAG, "remote: accept c=%d", c);   /* temp diagnostic */
                 /* Later client takes the slot: a stale half-open link must not
                  * block a fresh connection. Drop the old fd and its buffers. */
-                if (s_client >= 0) close_client();
+                if (s_client >= 0) close_client("accept-takeover");
                 int nb = set_nonblock(c);
                 ESP_LOGI(TAG, "remote: accept c=%d nonblock=%d", c, nb);  /* temp diagnostic */
                 if (nb < 0) { close(c); continue; }
@@ -523,7 +597,7 @@ static void remote_task(void *arg) {
                                   CONFIG_POCKET_TANK_REMOTE_PORT);
                 int hrc = send_frame(s_client, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl);
                 ESP_LOGI(TAG, "remote: hello send rc=%d", hrc);  /* temp diagnostic */
-                if (hrc < 0) { close_client(); continue; }
+                if (hrc < 0) { close_client("hello-err"); continue; }
                 s_state = ST_WAIT_AUTH;
                 s_last_ping_us = esp_timer_get_time();
             }
@@ -531,23 +605,25 @@ static void remote_task(void *arg) {
 
         if (s_client < 0) continue;
 
+        /* RAM gate runs on the 30 s retry cadence; a drop inside the first
+         * second of a session cannot be this path. */
         if (now_ms - s_last_gate_ms >= RETRY_GATE_MS) {
             s_last_gate_ms = now_ms;
             if (net_port_internal_free() < RUN_MIN_FREE) {
                 ESP_LOGW(TAG, "remote: low RAM %d < %d, dropping client",
                          net_port_internal_free(), RUN_MIN_FREE);
-                net_remote_disconnect();
+                close_client("ram-gate");
             }
         }
-        if (s_close_req) { close_client(); continue; }
+        if (s_close_req) { close_client("close-req"); continue; }
 
         int64_t now_us = esp_timer_get_time();
         if (s_state == ST_WAIT_AUTH && now_us - s_state_us > AUTH_TIMEOUT_MS * 1000) {
-            close_client();
+            close_client("auth-timeout");
             continue;
         }
         if (s_state == ST_READY && now_us - s_last_ping_us > PING_TIMEOUT_MS * 1000) {
-            close_client();
+            close_client("ping-timeout");
             continue;
         }
 
@@ -555,9 +631,9 @@ static void remote_task(void *arg) {
             int r = recv(s_client, (char *)s_rx_tmp, sizeof s_rx_tmp, 0);
             ESP_LOGI(TAG, "remote: recv r=%d errno=%d cfd_rs=%d",
                      r, errno, (int)FD_ISSET(s_client, &rs));   /* temp diagnostic */
-            if (r == 0) { close_client(); continue; }
+            if (r == 0) { close_client("recv-eof"); continue; }
             if (r < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { close_client(); continue; }
+                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { close_client("recv-err"); continue; }
             } else {
                 portENTER_CRITICAL(&s_mux);
                 if ((size_t)r <= sizeof s_rx - s_rx_len) {
