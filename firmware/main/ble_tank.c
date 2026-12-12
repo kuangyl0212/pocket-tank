@@ -18,6 +18,7 @@
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
 
+#include "ble_tank_sched.h"
 #include "tank_snapshot.h"
 
 /* THE WIRE ABI (2026-12-09): the snapshot is a raw tank_t, shared with the
@@ -31,11 +32,19 @@ _Static_assert(offsetof(fish_t, y) == 20, "fish_t.y offset");
 _Static_assert(offsetof(fish_t, heading) == 24, "fish_t.heading offset");
 
 #define TANK_NOTIFY_PERIOD_MS 250u   /* 4 Hz raw tank_t; the phone interpolates to 60 fps */
+#define TANK_STAT_WINDOW_MS 30000u   /* one ok/drop tally per 30 s on the serial log */
+
+static const char *TAG = "tank";
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static tank_t s_slot;              /* the one pending snapshot (latest-wins) */
 static tank_t s_snap;              /* drained copy, encoded outside the lock */
 static bool s_have;
+
+static ble_tank_clock_t s_clk;    /* the 4 Hz throttle (Task 6) */
+static uint32_t s_ok_frames;       /* frames notified in this stat window */
+static uint32_t s_drop_frames;     /* frames dropped in this stat window */
+static uint32_t s_stat_last_ms;    /* 0 = no window stamped yet */
 
 /* V2: header + one raw tank_t. Sized from the shared frame cap so the static
  * buffer can never be smaller than the encoder's capacity check. */
@@ -52,7 +61,10 @@ void ble_tank_offer(const tank_t *t) {
 }
 
 /* One wire chunk: 0x54 0x4B, id/seq/total u16 LE, then <= payload bytes.
- * Returns true if the notify was accepted; the mbuf is consumed either way. */
+ * Returns true if the notify was accepted; the mbuf is consumed either way.
+ * Retry window: 2 tries x 3 ms (<= 6 ms). An ENOMEM after that drops the whole
+ * frame - the render task must not block on a connection event (15-30 ms
+ * would eat the 42 ms frame budget); latest-wins, the next offer overwrites. */
 static bool send_chunk(uint16_t conn, uint16_t handle, uint16_t seq, uint16_t total,
                        const uint8_t *payload, int pay_len) {
     if (conn == BLE_HS_CONN_HANDLE_NONE) return false;
@@ -64,21 +76,33 @@ static bool send_chunk(uint16_t conn, uint16_t handle, uint16_t seq, uint16_t to
     memcpy(s_chunk + TANK_CHUNK_HEAD, payload, (size_t)pay_len);
 
     struct os_mbuf *om = NULL;
-    /* NimBLE's mbuf pool can be transiently empty when a raw tank_t frame is
-     * 32 back-to-back notifies: wait for the host task to release one instead
-     * of dropping the whole snapshot at seq 8/32. */
-    for (int tries = 0; tries < 8 && om == NULL; tries++) {
+    for (int tries = 0; tries < 2 && om == NULL; tries++) {
         om = ble_hs_mbuf_from_flat(s_chunk, TANK_CHUNK_HEAD + pay_len);
-        if (om == NULL) vTaskDelay(pdMS_TO_TICKS(2));
+        if (om == NULL) vTaskDelay(pdMS_TO_TICKS(3));
     }
     if (!om) return false;
     return ble_gatts_notify_custom(conn, handle, om) == 0;
 }
 
+/* per 30 s: tally the frames notified vs dropped, then clear the counters.
+ * A stat line rides the serial console only; the app gets the frames. */
+static void frame_stat_log(uint32_t now_ms) {
+    if (s_stat_last_ms == 0) { s_stat_last_ms = now_ms; return; }
+    uint32_t elapsed = now_ms - s_stat_last_ms;
+    if (elapsed >= TANK_STAT_WINDOW_MS) {
+        float secs = (float)elapsed / 1000.0f;
+        ESP_LOGI(TAG, "%.1f/s ok=%u drop=%u",
+                 (float)(s_ok_frames + s_drop_frames) / secs,
+                 (unsigned int)s_ok_frames, (unsigned int)s_drop_frames);
+        s_ok_frames = 0;
+        s_drop_frames = 0;
+        s_stat_last_ms = now_ms;
+    }
+}
+
 void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool subscribed) {
-    static uint32_t last_ms;
     if (!subscribed || conn == BLE_HS_CONN_HANDLE_NONE) return;
-    if (now_ms - last_ms < TANK_NOTIFY_PERIOD_MS) return;   /* 4 Hz throttle (wrap-safe) */
+    if (!ble_tank_sched_due(&s_clk, now_ms, TANK_NOTIFY_PERIOD_MS)) return;   /* 4 Hz throttle (wrap-safe) */
 
     /* Drain the one pending slot under the lock into a private copy; encode
      * from that copy unlocked. The critical section therefore protects every
@@ -89,10 +113,14 @@ void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool sub
     if (have) memcpy(&s_snap, &s_slot, sizeof s_snap);
     portEXIT_CRITICAL(&s_mux);
     if (!have) return;
-    last_ms = now_ms;
 
     size_t frame_len = tank_snapshot_encode(&s_snap, s_frame, sizeof s_frame);
-    if (!frame_len) { ESP_LOGW("pocket-tank", "tank snapshot encode failed"); return; }
+    if (!frame_len) {
+        s_drop_frames++;
+        ESP_LOGW(TAG, "tank snapshot encode failed");
+        frame_stat_log(now_ms);
+        return;
+    }
 
     portENTER_CRITICAL(&s_mux);
     s_have = false;
@@ -105,16 +133,20 @@ void ble_tank_poll(uint32_t now_ms, uint16_t conn, uint16_t chr_handle, bool sub
     int wire = mtu > 3 ? mtu - 3 : 20;
     int payload = wire - TANK_CHUNK_HEAD;
     if (payload > TANK_CHUNK_PAYLOAD_MAX) payload = TANK_CHUNK_PAYLOAD_MAX;
-    if (payload < 1) { ESP_LOGW("pocket-tank", "tank snapshot: MTU %d too small", mtu); return; }
+    if (payload < 1) { ESP_LOGW(TAG, "tank snapshot: MTU %d too small", mtu); return; }
 
     uint16_t total = (uint16_t)((frame_len + (size_t)payload - 1) / (size_t)payload);
+    bool sent = true;
     for (uint16_t seq = 0; seq < total; seq++) {
         size_t off = (size_t)seq * (size_t)payload;
         int pay = (int)(frame_len - off);
         if (pay > payload) pay = payload;
         if (!send_chunk(conn, chr_handle, seq, total, s_frame + off, pay)) {
-            ESP_LOGW("pocket-tank", "tank snapshot notify failed at seq %u/%u", seq, total);
-            return;   /* drop this frame: latest-wins, the next offer overwrites */
+            ESP_LOGW(TAG, "tank snapshot notify failed at seq %u/%u", seq, total);
+            sent = false;
+            break;   /* drop this frame: latest-wins, the next offer overwrites */
         }
     }
+    if (sent) s_ok_frames++; else s_drop_frames++;
+    frame_stat_log(now_ms);
 }

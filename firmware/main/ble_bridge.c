@@ -145,8 +145,8 @@ static void notify_handle(uint16_t handle, const char *s, int n) {
     for (int off = 0; off < n; off += chunk) {
         int len = n - off < chunk ? n - off : chunk;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s + off, len);
-        if (!om) return;
-        ble_gatts_notify_custom(s_conn, handle, om);
+        if (!om) return;   /* no wait here: the chunk retry lives in ble_tank's send_chunk */
+        if (ble_gatts_notify_custom(s_conn, handle, om) != 0) return;
     }
 }
 
@@ -399,6 +399,11 @@ static void bridge_ui(tank_t *t, const char *rest) {
 
 /* ---- public ---- */
 void ble_bridge_start(void) {
+    /* Task 6: silence NimBLE's per-notify INFO. Each snapshot chunks to ~7
+     * notifies; INFO on every one (4 Hz) floods the serial console, whose
+     * writes are synchronous and eat the render budget. WARN keeps link
+     * failures visible. */
+    esp_log_level_set("NimBLE", ESP_LOG_WARN);
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) { ESP_LOGW(TAG, "ble: nimble init failed (%d) - companion off", err); return; }
     ble_hs_cfg.sync_cb = ble_on_sync;

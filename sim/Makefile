@@ -423,6 +423,13 @@ snapshot-test:
 	$(CC) $(SNAPSHOT_CFLAGS) $(SNAPSHOT_SRCS) -o build/snapshot-test -lm
 	./build/snapshot-test
 
+# Task 6: the BLE tank-frame throttle clock. Plain gcc, no IDF deps: the
+# due/period clock is pure C, pinned here before it paces ble_tank_poll.
+ble-tank-sched-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/ble_tank_sched_host.c ../firmware/main/ble_tank_sched.c -o build/ble-tank-sched-test
+	./build/ble-tank-sched-test
+
 # Task 1: the compact BLE event lines (sd/nt/nx) and the notice heartbeat state
 # machine. Plain gcc, no SDL: firmware/main/ble_event.c beside its host test.
 ble-event-test:
@@ -513,4 +520,4 @@ net-llm-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test
