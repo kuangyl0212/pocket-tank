@@ -117,6 +117,7 @@ static ble_tank_frame_t s_frame;
 
 static int  s_client = -1;
 static int  s_listen = -1;
+static int  s_close_fd = -1;   /* detached under the lock, closed outside it */
 enum { ST_LISTEN, ST_HELLO, ST_WAIT_AUTH, ST_READY };
 static int  s_state = ST_LISTEN;
 static bool s_active;
@@ -279,14 +280,12 @@ static int send_frame(int fd, uint8_t type, const uint8_t *pay, uint16_t len) {
     return 0;
 }
 
+/* Locked state detach only: the client fd is parked in s_close_fd and closed
+ * in close_client() after the lock drops. lwIP shutdown/close waits on the
+ * tcpip thread/mailbox and must not spin with interrupts held inside the
+ * critical section (that wait is what raised the CPU interrupt WDT). */
 static void drop_client_locked(void) {
-    if (s_client >= 0) {
-        /* shutdown first so the peer sees FIN/RST instead of a half-open
-         * socket: a bare close on this link can leave the peer hanging. */
-        shutdown(s_client, SHUT_RDWR);
-        close(s_client);
-        s_client = -1;
-    }
+    if (s_client >= 0) { s_close_fd = s_client; s_client = -1; }
     s_state = ST_LISTEN;
     s_active = false;
     s_close_req = false;
@@ -300,9 +299,18 @@ static void drop_client_locked(void) {
 }
 
 static void close_client(void) {
+    int fd;
     portENTER_CRITICAL(&s_mux);
     drop_client_locked();
+    fd = s_close_fd;
+    s_close_fd = -1;
     portEXIT_CRITICAL(&s_mux);
+    if (fd >= 0) {
+        /* shutdown first so the peer sees FIN/RST instead of a half-open
+         * socket: a bare close on this link can leave the peer hanging. */
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+    }
 }
 
 /* Drain the TX ring into the client (remote task). Returns false when the
