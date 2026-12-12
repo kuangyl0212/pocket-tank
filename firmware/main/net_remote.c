@@ -122,6 +122,10 @@ enum { ST_LISTEN, ST_HELLO, ST_WAIT_AUTH, ST_READY };
 static int  s_state = ST_LISTEN;
 static bool s_active;
 static bool s_close_req;
+/* Deferred power-save requests: the Wi-Fi driver call must not run inside the
+ * AUTH/reply path (see service_ps). The loop services it once per transition. */
+static bool s_ps_none_req;
+static bool s_ps_min_req;
 static bool s_started;
 static bool s_failed;
 static TaskHandle_t s_task;
@@ -294,10 +298,27 @@ static void drop_client_locked(void) {
 }
 
 static void close_client(void) {
-    esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    /* Restore MIN_MODEM on the next loop service, not here: the Wi-Fi driver
+     * call is kept out of the drop/reply path. */
+    s_ps_min_req = true;
     portENTER_CRITICAL(&s_mux);
     drop_client_locked();
     portEXIT_CRITICAL(&s_mux);
+}
+
+/* Service the deferred power-save change once per transition. A driver failure
+ * only WARNs and keeps the current PS type; this must never hold the link. */
+static void service_ps(void) {
+    if (s_ps_none_req) {
+        s_ps_none_req = false;
+        if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK)
+            ESP_LOGW(TAG, "remote: set PS_NONE failed, keep current PS");
+    }
+    if (s_ps_min_req) {
+        s_ps_min_req = false;
+        if (esp_wifi_set_ps(WIFI_PS_MIN_MODEM) != ESP_OK)
+            ESP_LOGW(TAG, "remote: set PS_MIN_MODEM failed, keep current PS");
+    }
 }
 
 /* Drain the TX ring into the client (remote task). Returns false when the
@@ -358,10 +379,14 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             s_state = ST_READY;
             s_active = true;
             s_last_ping_us = esp_timer_get_time();
-            esp_wifi_set_ps(WIFI_PS_NONE);
+            /* The reply goes on the wire before any Wi-Fi driver call; the PS
+             * change is deferred to the next loop service_ps() pass. */
             const char *ok = "{\"ok\":1}";
-            if (send_frame(s_client, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok)) < 0)
+            if (send_frame(s_client, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok)) < 0) {
                 close_client();
+                return;
+            }
+            s_ps_none_req = true;
         } else {
             close_client();   /* bad AUTH: drop the client, free the slot for the next */
         }
@@ -414,7 +439,7 @@ static int open_listen(void) {
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons((uint16_t)CONFIG_POCKET_TANK_REMOTE_PORT);
-    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 1) < 0) {
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 3) < 0) {
         close(fd);
         return -1;
     }
@@ -446,6 +471,8 @@ static void remote_task(void *arg) {
             if (s_listen < 0) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
             ESP_LOGI(TAG, "remote: listening on %s:%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
         }
+
+        service_ps();   /* one deferred PS change per loop pass, off the reply path */
 
         bool tx_pending, snap_pending;
         portENTER_CRITICAL(&s_mux);
