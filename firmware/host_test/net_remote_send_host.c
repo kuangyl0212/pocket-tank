@@ -42,6 +42,26 @@ int main(void) {
     assert(send_outcome(50, 91) == SEND_PARTIAL);
     assert(send_outcome(94, 91) == SEND_OK);
 
+    /* ---- send-failure backstop (2026-12-13 field: `drop client reason=snap-stall`
+     * after a 3 s stretch of `send()` EAGAIN on a retry-heavy 2.4G link). A 3 s
+     * burst must not close the link any more; a 10 s dead snapshot must. ---- */
+    assert(REMOTE_SNAP_STALL_MS >= 10000);
+    assert(REMOTE_TX_FAIL_LIMIT >= 200);
+
+    const int64_t now = 999000000;   /* any uptime far from the 0 sentinel */
+    /* 3 s of failures is a normal 2.4G retry burst: keep the link. */
+    assert(!send_stall_limit(10, now, now - 3000000,
+                             REMOTE_SNAP_STALL_MS, REMOTE_TX_FAIL_LIMIT));
+    /* 10 s with no successful write is a real outage: close. */
+    assert(send_stall_limit(10, now, now - 10000000,
+                            REMOTE_SNAP_STALL_MS, REMOTE_TX_FAIL_LIMIT));
+    /* Consecutive-failure backstop alone still closes. */
+    assert(send_stall_limit(REMOTE_TX_FAIL_LIMIT, now, now,
+                            REMOTE_SNAP_STALL_MS, REMOTE_TX_FAIL_LIMIT));
+    /* Nothing has ever gone out (last_ok == 0): the inbound PING watchdog owns it. */
+    assert(!send_stall_limit(0, now, 0,
+                             REMOTE_SNAP_STALL_MS, REMOTE_TX_FAIL_LIMIT));
+
     printf("net-remote-send: drop/partial/ok classification all passed\n");
     return 0;
 }

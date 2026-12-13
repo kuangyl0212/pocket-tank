@@ -104,7 +104,12 @@
  * old 3072 B stack, which overflowed after ~176 s of steady load. Double it;
  * the trace's `stk=` field reports the remaining high-water mark. */
 #define REMOTE_STACK          6144
-#define REMOTE_PRIO           4
+/* Above bake (6) / school (5): with the task at 4, a scene change or a feed
+ * burst starves drain for long enough that the TCP window fills and the
+ * snapshot stream stops - measured 2026-12-13 as drain/s=0 with ovr/drop
+ * climbing and 4 heartbeat timeouts in a 10 min soak. At 7 the same soak held
+ * 7.9 Hz with zero fallbacks and display stayed 7.7 fps. */
+#define REMOTE_PRIO           7
 #define REMOTE_CORE           1
 
 #define TX_SLOTS 2
@@ -118,11 +123,14 @@
  * round's offer but is not a link failure. The link closes only on a real stall
  * - no successful staging/write for the type's threshold. Per-type stall windows
  * tolerate a partial frame crossing several 50 ms select rounds plus a peer
- * GC/reassembly pause; a truly dead link is still detected in seconds. */
-#define TX_FAIL_LIMIT         50    /* high backstop: consecutive busy drops, never a normal backpressure trip */
+ * GC/reassembly pause; a truly dead link is still detected in seconds. The
+ * consecutive-drop limit and the snapshot stall live in net_remote_send.h so the
+ * host test pins them: a retry-heavy 2.4G link retries for seconds at a time and
+ * must not be mistaken for a dead peer. */
+#define TX_FAIL_LIMIT         REMOTE_TX_FAIL_LIMIT
 #define TX_STALL_MS           5000   /* pending flush: no write progress on the in-flight frame */
 #define LINE_STALL_MS         5000
-#define SNAP_STALL_MS         3000
+#define SNAP_STALL_MS         REMOTE_SNAP_STALL_MS
 #define PONG_STALL_MS         30000
 
 static const char *TAG = "net_remote";
@@ -189,17 +197,22 @@ static char  s_token[33];
 static bool  s_token_loaded;
 
 /* Send-failure bookkeeping (remote task only). A dropped offer (busy/backpressure)
- * does not kill the link; the client closes only after the TX_FAIL_LIMIT backstop
- * or a per-type stall with no successful staging/write. */
+ * does not kill the link; the client closes only after the consecutive-failure
+ * backstop or a per-type stall with no successful staging/write. The snapshot
+ * and the control stream keep separate counters: a live PONG must not hide a
+ * snapshot stream that has been dead for seconds (that would keep the socket
+ * open and freeze the mirror with no fallback). */
 static int     s_line_drop;     /* reply LINE frames dropped on send failure */
 static int     s_snap_drop;     /* snapshot frames dropped on send failure */
-static int     s_send_fail;     /* consecutive send failures */
+static int     s_snap_fail;     /* consecutive snapshot send failures */
+static int64_t s_snap_ok_us;    /* last successful snapshot write */
+static int     s_ctrl_fail;     /* consecutive LINE/PONG send failures */
+static int64_t s_ctrl_ok_us;    /* last successful LINE/PONG write */
 static uint32_t s_snap_prod;    /* snapshots posted to the TCP mailbox (latest-wins) */
 static uint32_t s_snap_tcp;     /* snapshots sent over TCP */
 static uint32_t s_snap_ovr;     /* pending snapshots displaced by a newer offer */
 static uint32_t s_prod_mark, s_tcp_mark;   /* rate marks for the pub/s, drain/s trace */
 static int64_t  s_rate_last_us;
-static int64_t s_last_send_ok_us;
 
 /* RX accumulation (remote task only, guarded by s_mux) */
 static uint8_t s_rx[RX_CAP + 16];
@@ -406,12 +419,14 @@ static void session_reset_locked(void) {
     /* Session-scoped failure counters reset on detach. */
     s_line_drop = 0;
     s_snap_drop = 0;
-    s_send_fail = 0;
+    s_snap_fail = 0;
+    s_snap_ok_us = 0;
+    s_ctrl_fail = 0;
+    s_ctrl_ok_us = 0;
     s_snap_prod = 0;
     s_snap_tcp = 0;
     s_snap_ovr = 0;
     s_prod_mark = 0; s_tcp_mark = 0; s_rate_last_us = 0;
-    s_last_send_ok_us = 0;
 }
 
 static void drop_client_locked(void) {
@@ -433,16 +448,23 @@ static int64_t stall_ms_for(uint8_t type) {
     }
 }
 
-/* Record one dropped offer. Busy/backpressure drops accumulate toward the high
- * TX_FAIL_LIMIT backstop; the link closes only once the type has had no
+/* Record one dropped offer. Busy/backpressure drops accumulate toward the
+ * consecutive-failure backstop; the link closes only once the type has had no
  * successful staging/write for its stall window (a real outage), not on a few
- * normal backpressure drops. */
+ * normal backpressure drops. Snapshots and control frames are counted apart so
+ * a live PONG cannot mask a dead snapshot stream. */
 static bool send_failure_is_limit(uint8_t type) {
-    if (type == RT_SNAPSHOT) s_snap_drop++; else s_line_drop++;
-    s_send_fail++;
     int64_t now = esp_timer_get_time();
-    bool stall = s_last_send_ok_us != 0 && now - s_last_send_ok_us >= stall_ms_for(type) * 1000;
-    return s_send_fail >= TX_FAIL_LIMIT || stall;
+    if (type == RT_SNAPSHOT) {
+        s_snap_drop++;
+        s_snap_fail++;
+        return send_stall_limit((uint32_t)s_snap_fail, now, s_snap_ok_us,
+                                stall_ms_for(type), REMOTE_TX_FAIL_LIMIT);
+    }
+    s_line_drop++;
+    s_ctrl_fail++;
+    return send_stall_limit((uint32_t)s_ctrl_fail, now, s_ctrl_ok_us,
+                            stall_ms_for(type), REMOTE_TX_FAIL_LIMIT);
 }
 
 /* Locked detach happens under the mux; the fd is closed outside it. `reason`
@@ -480,8 +502,8 @@ static bool drain_tx(void) {
         size_t w = 0;
         int res = stage_frame(&s_pend_ctrl, RT_LINE, (const uint8_t *)line, (uint16_t)len, &w);
         if (res == SEND_OK) {
-            s_send_fail = 0;
-            s_last_send_ok_us = esp_timer_get_time();
+            s_ctrl_fail = 0;
+            s_ctrl_ok_us = esp_timer_get_time();
             continue;
         }
         /* pending slot busy: drop this line this round; close only on the
@@ -510,8 +532,8 @@ static bool drain_snapshot(void) {
     size_t w = 0;
     int res = stage_frame(&s_pend, RT_SNAPSHOT, s_snap_tx, (uint16_t)len, &w);
     if (res == SEND_OK) {
-        s_send_fail = 0;
-        s_last_send_ok_us = esp_timer_get_time();
+        s_snap_fail = 0;
+        s_snap_ok_us = esp_timer_get_time();
         s_snap_tcp++;
         portENTER_CRITICAL(&s_mux);
         s_snap_pending = false;
@@ -531,8 +553,8 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             size_t w = 0;
             int res = stage_frame(&s_pend_ctrl, RT_PONG, NULL, 0, &w);
             if (res == SEND_OK) {
-                s_send_fail = 0;
-                s_last_send_ok_us = esp_timer_get_time();
+                s_ctrl_fail = 0;
+                s_ctrl_ok_us = esp_timer_get_time();
             } else {
                 if (send_failure_is_limit(RT_PONG)) close_client("pong-stall");
             }
@@ -563,8 +585,8 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             size_t w = 0;
             int res = stage_frame(&s_pend_ctrl, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok), &w);
             if (res == SEND_OK) {
-                s_send_fail = 0;
-                s_last_send_ok_us = esp_timer_get_time();
+                s_ctrl_fail = 0;
+                s_ctrl_ok_us = esp_timer_get_time();
             } else {
                 if (send_failure_is_limit(RT_LINE)) close_client("auth-ok-stall");
             }
@@ -714,9 +736,9 @@ static void remote_task(void *arg) {
             /* Remaining stack high-water (bytes) for this task: flags a slow leak
              * or a frame that keeps creeping deeper before the overflow trips. */
             int stk_bytes = (int)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));
-            ESP_LOGI(TAG, "remote: st=%d rx=%zu sel=%d tx=%d snap=%d lfd=%d cfd=%d drop=%d fails=%d wnd=%d prod=%u tcp=%u ble=%u ovr=%u stk=%d pub/s=%.1f drain/s=%.1f",
+            ESP_LOGI(TAG, "remote: st=%d rx=%zu sel=%d tx=%d snap=%d lfd=%d cfd=%d drop=%d sfail=%d cfail=%d wnd=%d prod=%u tcp=%u ble=%u ovr=%u stk=%d pub/s=%.1f drain/s=%.1f",
                      s_state, s_rx_len, sel, s_tx_count, snap_pending, s_listen, s_client,
-                     s_line_drop + s_snap_drop, s_send_fail,
+                     s_line_drop + s_snap_drop, s_snap_fail, s_ctrl_fail,
                      CONFIG_LWIP_TCP_WND_DEFAULT,
                      (unsigned)s_snap_prod, (unsigned)s_snap_tcp,
                      (unsigned)ble_tank_stat_ok_frames(), (unsigned)s_snap_ovr,
