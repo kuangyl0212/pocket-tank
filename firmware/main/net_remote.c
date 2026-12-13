@@ -20,9 +20,11 @@
  *   - a dead client (recv 0, recv error, bad AUTH, AUTH/PING timeout) calls
  *     close_client() and resets s_client=-1, so the next connection gets a
  *     fresh HELLO; a send that wrote nothing drops the frame and keeps the link.
- *     A partial write is staged in the one pending slot with its offset and
- *     resumed on the next writable round, never closed; the link closes only on
- *     a hard write error or a TX_STALL_MS stall (no progress for 5 s);
+ *     A partial write is staged in its pending slot with its offset and resumed
+ *     on the next writable round, never closed; the snapshot and control
+ *     (PONG / reply LINE) slots are independent, so a lingering snapshot never
+ *     holds up the heartbeat. The link closes only on a hard write error or a
+ *     TX_STALL_MS stall (no progress for 5 s);
  *   - the pending writer is non-blocking: on EAGAIN it leaves the frame pending
  *     and waits for the select write set, never busy-spinning or parking on a
  *     fixed wait;
@@ -141,12 +143,21 @@ static int    s_tx_head, s_tx_count;
  * instead of closing the link. The old close-on-partial policy dropped the link
  * every 30-40 s at the 7.5 Hz snapshot rate; a half frame on the wire is now a
  * resume, never a disconnect. */
-#define PEND_CAP (3 + SNAP_CAP + 8)
-static uint8_t *s_pend;
-static size_t   s_pend_off;
-static size_t   s_pend_len;
-static bool     s_pend_on;
-static int64_t  s_pend_last_us;
+#define PEND_CAP      (3 + SNAP_CAP + 8)
+#define PEND_CTRL_CAP (3 + REMOTE_LINE_CAP + 8)
+/* One half frame staged for a pending slot. The snapshot slot and the control
+ * slot (PONG + reply LINE) are independent: a lingering snapshot half-frame
+ * must not hold up the heartbeat PONG, and backpressure only ever drops a
+ * snapshot, never a control frame. */
+typedef struct {
+    uint8_t *buf;
+    size_t   off;
+    size_t   len;
+    bool     on;
+    int64_t  last_us;
+} pend_t;
+static pend_t s_pend;        /* snapshot half-frame */
+static pend_t s_pend_ctrl;  /* PONG / reply LINE control frames */
 
 /* Double-buffer snapshot mailbox. s_snap_idx names the slot the remote task
  * may read; the tank task always fills the spare, then swaps under the lock. */
@@ -319,45 +330,45 @@ void net_remote_poll(tank_t *t) {
 
 /* Stage one complete frame (header + payload) into the pending slot. Called
  * only when the slot is free. */
-static void pend_stage(uint8_t type, const uint8_t *pay, uint16_t len) {
-    s_pend[0] = type;
-    s_pend[1] = (uint8_t)(len & 0xff);
-    s_pend[2] = (uint8_t)(len >> 8);
-    if (len) memcpy(s_pend + 3, pay, len);
-    s_pend_len = 3 + len;
-    s_pend_off = 0;
-    s_pend_on = true;
-    s_pend_last_us = esp_timer_get_time();
+static void pend_stage(pend_t *p, uint8_t type, const uint8_t *pay, uint16_t len) {
+    p->buf[0] = type;
+    p->buf[1] = (uint8_t)(len & 0xff);
+    p->buf[2] = (uint8_t)(len >> 8);
+    if (len) memcpy(p->buf + 3, pay, len);
+    p->len = 3 + len;
+    p->off = 0;
+    p->on = true;
+    p->last_us = esp_timer_get_time();
 }
 
-/* Resume the pending frame: non-blocking write from s_pend_off.
+/* Resume the pending frame: non-blocking write from p->off.
  * Returns 1 when the frame is fully written, 0 when it must wait for the
  * socket to become writable again, -1 on a hard write error or a stall (no
  * progress for TX_STALL_MS). A partial write resumes here, it never closes. */
-static int pend_flush(int fd) {
-    if (!s_pend_on) return 1;
+static int pend_flush(pend_t *p, int fd) {
+    if (!p->on) return 1;
     for (;;) {
-        int r = send(fd, (char *)s_pend + s_pend_off, (int)(s_pend_len - s_pend_off), 0);
+        int r = send(fd, (char *)p->buf + p->off, (int)(p->len - p->off), 0);
         if (r > 0) {
-            s_pend_off += (size_t)r;
-            s_pend_last_us = esp_timer_get_time();
-            if (s_pend_off >= s_pend_len) { s_pend_on = false; return 1; }
+            p->off += (size_t)r;
+            p->last_us = esp_timer_get_time();
+            if (p->off >= p->len) { p->on = false; return 1; }
             continue;
         }
         if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
         return -1;
     }
-    if (esp_timer_get_time() - s_pend_last_us >= TX_STALL_MS * 1000) return -1;
+    if (esp_timer_get_time() - p->last_us >= TX_STALL_MS * 1000) return -1;
     return 0;
 }
 
-/* Stage a frame into the pending slot. Returns SEND_OK when staged, SEND_DROP
- * when the slot is still busy with a frame in flight (the caller drops this
- * offer; the latest-wins snapshot mailbox keeps the newest). */
-static int stage_frame(uint8_t type, const uint8_t *pay, uint16_t len, size_t *out_w) {
-    if (s_pend_on) { *out_w = 0; return SEND_DROP; }
-    pend_stage(type, pay, len);
-    *out_w = s_pend_len;
+/* Stage a frame into the given pending slot. Returns SEND_OK when staged,
+ * SEND_DROP when the slot is still busy with a frame in flight (the caller
+ * drops this offer; the latest-wins snapshot mailbox keeps the newest). */
+static int stage_frame(pend_t *p, uint8_t type, const uint8_t *pay, uint16_t len, size_t *out_w) {
+    if (p->on) { *out_w = 0; return SEND_DROP; }
+    pend_stage(p, type, pay, len);
+    *out_w = p->len;
     return SEND_OK;
 }
 
@@ -376,12 +387,10 @@ static void session_reset_locked(void) {
     s_tx_head = 0;
     s_tx_count = 0;
     s_snap_pending = false;
-    /* Drop the mid-flight frame on session reset: a reconnect must not resume a
-     * frame staged for the old client. */
-    s_pend_on = false;
-    s_pend_off = 0;
-    s_pend_len = 0;
-    s_pend_last_us = 0;
+    /* Drop the mid-flight frames on session reset: a reconnect must not resume
+     * a frame staged for the old client. */
+    s_pend.on = false;  s_pend.off = 0;  s_pend.len = 0;  s_pend.last_us = 0;
+    s_pend_ctrl.on = false; s_pend_ctrl.off = 0; s_pend_ctrl.len = 0; s_pend_ctrl.last_us = 0;
     remote_lines_init(&s_lines);
     /* Session-scoped failure counters reset on detach. */
     s_line_drop = 0;
@@ -443,10 +452,10 @@ static void close_client(const char *reason) {
     }
 }
 
-/* Drain the TX ring into the client (remote task). Frames are staged into the
- * one pending slot; a busy slot drops this round's offer instead of closing.
- * Repeated clean drops only close once the consecutive/stall limit is hit.
- * Returns false after that close. */
+/* Drain the TX ring into the client (remote task). Reply lines are staged into
+ * the control pending slot; a busy slot drops this round's offer instead of
+ * closing. Repeated clean drops only close once the consecutive/stall limit is
+ * hit. Returns false after that close. */
 static bool drain_tx(void) {
     for (;;) {
         portENTER_CRITICAL(&s_mux);
@@ -458,7 +467,7 @@ static bool drain_tx(void) {
         s_tx_count--;
         portEXIT_CRITICAL(&s_mux);
         size_t w = 0;
-        int res = stage_frame(RT_LINE, (const uint8_t *)line, (uint16_t)len, &w);
+        int res = stage_frame(&s_pend_ctrl, RT_LINE, (const uint8_t *)line, (uint16_t)len, &w);
         if (res == SEND_OK) {
             s_send_fail = 0;
             s_last_send_ok_us = esp_timer_get_time();
@@ -488,7 +497,7 @@ static bool drain_snapshot(void) {
     if (!s_snap_tx) return false;
     memcpy(s_snap_tx, s_snap[idx], len);   /* PSRAM -> PSRAM, outside the lock */
     size_t w = 0;
-    int res = stage_frame(RT_SNAPSHOT, s_snap_tx, (uint16_t)len, &w);
+    int res = stage_frame(&s_pend, RT_SNAPSHOT, s_snap_tx, (uint16_t)len, &w);
     if (res == SEND_OK) {
         s_send_fail = 0;
         s_last_send_ok_us = esp_timer_get_time();
@@ -509,7 +518,7 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
     if (type == RT_PING) {
         if (s_client >= 0) {
             size_t w = 0;
-            int res = stage_frame(RT_PONG, NULL, 0, &w);
+            int res = stage_frame(&s_pend_ctrl, RT_PONG, NULL, 0, &w);
             if (res == SEND_OK) {
                 s_send_fail = 0;
                 s_last_send_ok_us = esp_timer_get_time();
@@ -541,7 +550,7 @@ static void handle_frame(uint8_t type, const uint8_t *pay, uint16_t len) {
             s_last_ping_us = esp_timer_get_time();
             const char *ok = "{\"ok\":1}";
             size_t w = 0;
-            int res = stage_frame(RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok), &w);
+            int res = stage_frame(&s_pend_ctrl, RT_LINE, (const uint8_t *)ok, (uint16_t)strlen(ok), &w);
             if (res == SEND_OK) {
                 s_send_fail = 0;
                 s_last_send_ok_us = esp_timer_get_time();
@@ -648,7 +657,7 @@ static void remote_task(void *arg) {
         tx_pending = s_tx_count > 0;
         snap_pending = s_snap_pending;
         portEXIT_CRITICAL(&s_mux);
-        pend_pending = s_pend_on;
+        pend_pending = s_pend.on || s_pend_ctrl.on;
 
         fd_set rs, ws;
         FD_ZERO(&rs);
@@ -735,12 +744,12 @@ static void remote_task(void *arg) {
                                   "{\"v\":1,\"name\":\"PocketReef\",\"port\":%d}",
                                   CONFIG_POCKET_TANK_REMOTE_PORT);
                 size_t hw = 0;
-                int hrc = stage_frame(RT_HELLO, (const uint8_t *)hello, (uint16_t)hl, &hw);
+                int hrc = stage_frame(&s_pend_ctrl, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl, &hw);
                 ESP_LOGI(TAG, "remote: hello stage res=%d w=%u", hrc, (unsigned)hw);  /* temp diagnostic */
                 if (hrc != SEND_OK) { close_client("hello-err"); continue; }
                 /* Flush the HELLO immediately; if the buffer is full it stays
                  * pending and resumes on the next writable round. */
-                int fr = pend_flush(s_client);
+                int fr = pend_flush(&s_pend_ctrl, s_client);
                 ESP_LOGI(TAG, "remote: hello flush=%d", fr);  /* temp diagnostic */
                 if (fr < 0) { close_client("hello-err"); continue; }
                 s_state = ST_WAIT_AUTH;
@@ -791,18 +800,23 @@ static void remote_task(void *arg) {
         }
         if (s_client < 0) continue;
 
-        /* Resume the frame mid-flight before staging anything new: no new frame
-         * interleaves with a partial one on the wire. */
-        int fr = pend_flush(s_client);
+        /* Control frames (PONG / reply LINE) drain before snapshots every
+         * round: the heartbeat must never wait behind a lingering snapshot
+         * half-frame. Resume the in-flight control frame, then stage the next
+         * queued LINE and write it if the socket is writable. */
+        int fr = pend_flush(&s_pend_ctrl, s_client);
         if (fr < 0) { close_client("tx-stall"); continue; }
         if (!drain_tx()) continue;
         if (s_client < 0) continue;
-        /* Drain a back-to-back burst this round: the mailbox is latest-wins, so
-         * an offer posted between two sends rides the next slot without waiting a
-         * full select round. Cap at three so a slow peer cannot starve TX. */
+        pend_flush(&s_pend_ctrl, s_client);
+        /* Drain a back-to-back snapshot burst this round: the mailbox is
+         * latest-wins, so an offer posted between two sends rides the next
+         * slot without waiting a full select round. Cap at three so a slow
+         * peer cannot starve control. */
         for (int snap_round = 0; snap_round < 3 && s_client >= 0; snap_round++) {
             if (!drain_snapshot()) break;
         }
+        pend_flush(&s_pend, s_client);
     }
 }
 
@@ -816,13 +830,15 @@ void net_remote_start(void) {
     if (!s_snap[1]) s_snap[1] = malloc(SNAP_CAP);
     s_snap_tx = heap_caps_malloc(SNAP_CAP, MALLOC_CAP_SPIRAM);
     if (!s_snap_tx) s_snap_tx = malloc(SNAP_CAP);
-    s_pend = heap_caps_malloc(PEND_CAP, MALLOC_CAP_SPIRAM);
-    if (!s_pend) s_pend = malloc(PEND_CAP);
+    s_pend.buf = heap_caps_malloc(PEND_CAP, MALLOC_CAP_SPIRAM);
+    if (!s_pend.buf) s_pend.buf = malloc(PEND_CAP);
+    s_pend_ctrl.buf = heap_caps_malloc(PEND_CTRL_CAP, MALLOC_CAP_SPIRAM);
+    if (!s_pend_ctrl.buf) s_pend_ctrl.buf = malloc(PEND_CTRL_CAP);
     for (int i = 0; i < TX_SLOTS; i++) {
         s_tx[i] = heap_caps_malloc(TX_CAP, MALLOC_CAP_SPIRAM);
         if (!s_tx[i]) s_tx[i] = malloc(TX_CAP);
     }
-    if (!s_snap[0] || !s_snap[1] || !s_snap_tx || !s_pend || !s_tx[0] || !s_tx[1]) {
+    if (!s_snap[0] || !s_snap[1] || !s_snap_tx || !s_pend.buf || !s_pend_ctrl.buf || !s_tx[0] || !s_tx[1]) {
         s_failed = true;
         ESP_LOGW(TAG, "remote: buffer alloc failed, transport off");
         return;
