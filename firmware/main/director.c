@@ -23,6 +23,10 @@
 #include "esp_ota_ops.h"
 const char *net_port_manifest_url(void);
 bool net_port_set_manifest_url(const char *url);
+/* Task 11: the companion link's token and address (net_remote.c / net_port seam). */
+const char *net_remote_token(void);
+void net_remote_token_reset(void);
+bool net_port_ip(char *out, size_t cap);
 #include "touch_port.h"
 #include "advanced.h"
 #include "battery_port.h"
@@ -42,6 +46,14 @@ bool net_port_set_manifest_url(const char *url);
 #endif
 #include "audio.h"
 #include "notice.h"
+#include "wifi_console.h"
+#include "brain_cmd.h"
+#include "brain_cred.h"
+#include "net_remote.h"
+#if CONFIG_POCKET_TANK_WIFI
+#include "net_brain.h"
+#endif
+#include "net_llm.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
 #include "esp_system.h"
@@ -84,6 +96,38 @@ static int  con_read(uint8_t *p, int n) { return usb_serial_jtag_read_bytes(p, n
 #endif
 
 static const char *TAG = "director";
+/* Task 13a: a WIFI|/BRAIN|/LINK| reply line rides the existing tee (TAG
+ * "director"); the console owns the line. The BLE/log path keeps the ESP_LOGI
+ * tee; the TCP companion stream gets the pure line through net_remote_reply so
+ * the App parser matches the line prefix directly (the tee log line carries an
+ * `I (ms) director:` prefix the parser cannot strip). */
+static void director_wifi_out(const char *line, void *ctx) {
+    (void)ctx;
+    ESP_LOGI(TAG, "%s", line);
+    net_remote_reply(line, (int)strlen(line));
+}
+/* Brain provisioning: bridge the parser's injected store to the NVS setters;
+ * only the two provisioning keys are accepted. */
+static bool brain_cred_store_cb(const char *key, const char *value) {
+    if (!strcmp(key, "token")) return brain_cred_set(value);
+    if (!strcmp(key, "name"))  return brain_cred_set_name(value);
+    return false;
+}
+/* Fill the `brain status` snapshot from the board facts. The goal id maps to its
+ * name here (the only id->name translation); the parser stays host-testable.
+ * Non-WIFI builds report the empty defaults: no token, nothing requested, `-`. */
+static void brain_status_cb(brain_status_t *st) {
+    memset(st, 0, sizeof *st);
+    st->http = 0; st->ms = -1; st->age_s = -1;
+#if CONFIG_POCKET_TANK_WIFI
+    net_brain_stats_t s;
+    net_brain_stats(&s);
+    st->have_token = brain_cred_has();
+    st->ok = s.ok; st->fail = s.fail; st->http = s.http;
+    st->ms = s.ms; st->age_s = s.age_s;
+    st->goal = (s.goal >= 0 && s.goal < GOAL_COUNT) ? GOAL_NAMES[s.goal] : NULL;
+#endif
+}
 static void *pk_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }   /* (pkcheck's scratch frame) */
 static void pk_free(void *p) { heap_caps_free(p); }
 
@@ -193,7 +237,9 @@ static int stage_of(const char *s) {
     return -1;
 }
 static bool s_ok;
-static char s_line[96];
+/* serial console line: DIRECTOR_LINE_CAP = longest legal command (the brain
+ * provisioning line, 109 content bytes + NUL) + slack; see director.h. */
+static char s_line[DIRECTOR_LINE_CAP];
 static int  s_len;
 
 static int find_fish(const tank_t *t, const char *s) {
@@ -334,22 +380,6 @@ static void help(void) {   /* the list lives on the computer since 0.4.2 (the ap
     ESP_LOGI(TAG, "help: the command list is in tools/director_help.txt - run tools/director.py help");
 }
 
-/* `wifi set ssid=<name> pass=<secret>`: the raw line, since a name or a
- * passphrase may hold spaces (everything after "pass=" is the passphrase).
- * 0.4.2: it ADDS (up to three are kept, common/wifi_nets.h; a name already
- * saved takes the new passphrase; a fourth takes the place of the one used
- * longest ago - the port's log line names it) */
-static void wifi_set_raw(const char *args) {
-    const char *sp = strstr(args, "ssid="), *pp = strstr(args, " pass=");
-    if (!sp) { ESP_LOGW(TAG, "wifi set ssid=<name> pass=<secret> (pass= may be left out for an open network)"); return; }
-    char ssid[NET_SSID_MAX + 1] = "", pass[NET_PASS_MAX + 1] = "", gone[NET_SSID_MAX + 1] = "";
-    const char *s0 = sp + 5, *s1 = pp && pp > s0 ? pp : s0 + strlen(s0);
-    wifi_name_arg(ssid, s0, (int)(s1 - s0));                 /* the spaces round the name go (as `wifi forget` reads it), the ones inside stay */
-    if (pp) snprintf(pass, sizeof pass, "%s", pp + 6);
-    if (!ssid[0]) { ESP_LOGW(TAG, "wifi set: empty name"); return; }
-    const bool full = net_port_creds_replaces(ssid, gone);   /* three saved and this is a fourth: said here too */
-    if (net_port_creds_set(ssid, pass) && full) ESP_LOGW(TAG, "wifi set: three were saved - %s REPLACED %s (the one used longest ago)", ssid, gone);
-}
 #if DIR_IMPROV
 static void imp_dump(void);
 #endif
@@ -367,7 +397,38 @@ static void rp_pin(tank_t *t) {
     }
 }
 static void run(tank_t *t, char *line) {
-    if (!strncmp(line, "wifi set ", 9)) { wifi_set_raw(line + 9); return; }
+    if (wifi_console_handle(line, director_wifi_out, NULL)) return;   /* Task 13a: the on-demand wifi console (scan/set/join/status/off) */
+    if (net_llm_handle(line, director_wifi_out, NULL)) return;         /* Task 13c: board-direct chat (llm url/key/model/show, chat <text>) */
+    if (brain_cmd_handle(line, brain_cred_store_cb, brain_status_cb, director_wifi_out, NULL)) return;  /* `brain status` / `brain token <hex> [name]` */
+    /* Task 11: the companion link's own verbs, reachable from the serial console,
+       BLE and TCP alike. The token rides this reply only - never a normal log line. */
+    if (!strncmp(line, "link ", 5)) {
+        const char *rest = line + 5;
+        char link[96];
+        if (!strcmp(rest, "token")) {
+            snprintf(link, sizeof link, "LINK|token|%s", net_remote_token());
+            director_wifi_out(link, NULL);
+        } else if (!strcmp(rest, "token reset")) {
+            net_remote_token_reset();
+            snprintf(link, sizeof link, "LINK|token|%s", net_remote_token());
+            director_wifi_out(link, NULL);
+        } else if (!strcmp(rest, "ip")) {
+            char ip[32];
+#if CONFIG_POCKET_TANK_REMOTE
+            if (net_port_ip(ip, sizeof ip))
+                snprintf(link, sizeof link, "LINK|ip|%s|%d", ip, CONFIG_POCKET_TANK_REMOTE_PORT);
+            else
+                snprintf(link, sizeof link, "LINK|ip|none|0");
+#else
+            if (net_port_ip(ip, sizeof ip))
+                snprintf(link, sizeof link, "LINK|ip|%s|0", ip);
+            else
+                snprintf(link, sizeof link, "LINK|ip|none|0");
+#endif
+            director_wifi_out(link, NULL);
+        }
+        return;
+    }
     if (!strncmp(line, "wifi forget", 11) && (!line[11] || line[11] == ' ')) {
         /* `wifi forget <name>` / `wifi forget ssid=<name>`: that one (the raw line: a name may hold spaces);
            `wifi forget all`: every one. No name is NOT "all" (review: a line of trailing spaces forgot everything) -
@@ -1232,18 +1293,26 @@ static void run(tank_t *t, char *line) {
         ESP_LOGI(TAG, "stats card %s%s", who >= 0 ? "up: " : "down", who >= 0 ? t->fish[who].name : "");
 #endif
     } else if (!strcmp(c, "setup")) {
-#ifdef TANK_P4
-        if (argc > 1 && (!strcmp(argv[1], "next") || !strcmp(argv[1], "back"))) {     /* a page on, or back, as a tap on NEXT / BACK (the bench) */
+        if (argc > 1 && (!strcmp(argv[1], "next") || !strcmp(argv[1], "sel") || !strcmp(argv[1], "back"))) {
+            /* a page on (NEXT, or SEL as the go / done button), or back, as a tap on it (the bench, the phone's mirror) */
             if (!setup_active()) { ESP_LOGW(TAG, "no setup flow is up (`setup` first)"); return; }
-            setup_activate(t, argv[1][0] == 'n' ? SETUP_HIT_NEXT : SETUP_HIT_BACK);
+            setup_activate(t, argv[1][0] == 'b' ? SETUP_HIT_BACK : SETUP_HIT_NEXT);
             ESP_LOGI(TAG, "setup: page %d%s", setup_page(), setup_active() ? "" : " (the flow is over)");
-        } else
-#endif
-        if (argc > 1 && !strcmp(argv[1], "off")) { setup_cancel(t); ESP_LOGI(TAG, "setup panel dropped%s", progression_setup_pending() || progression_newborn() >= 0 ? " (still owed: it returns at the next boot)" : ""); }
+        } else if (argc > 1 && !strcmp(argv[1], "pick") && argc > 2) {   /* pick <k>: a swatch on the look page (the mirror's palette) */
+            if (!setup_pick(t, atoi(argv[2]))) { ESP_LOGW(TAG, "pick: no look page is up (BODY / FINS / COLORS)"); return; }
+            ESP_LOGI(TAG, "setup: swatch %d on page %d", atoi(argv[2]), setup_page());
+        } else if (argc > 1 && !strcmp(argv[1], "name") && argc > 2) {   /* name <text>: the name page's keyboard, typed at once */
+            if (!setup_type_text(t, argv[2])) { ESP_LOGW(TAG, "name: no name page is up"); return; }
+            ESP_LOGI(TAG, "setup: name typed on page %d (NEXT keeps it)", setup_page());
+        } else if (argc > 1 && !strcmp(argv[1], "off")) { setup_cancel(t); ESP_LOGI(TAG, "setup panel dropped%s", progression_setup_pending() || progression_newborn() >= 0 ? " (still owed: it returns at the next boot)" : ""); }
         else if (argc > 1 && !strcmp(argv[1], "done")) {   /* setup done: every welcome owed given, as if named on the glass (staging) */
             setup_cancel(t); int n = 0;
             while (progression_newborn() >= 0 && n < N_FISH_MAX) { progression_newborn_done(t); n++; }
             progression_save(t); ESP_LOGI(TAG, "setup: %d welcome(s) owed given; none owed now", n);
+        }
+        else if (argc > 1 && !strcmp(argv[1], "skip")) {   /* setup skip: clear the first-run flow itself (a flash+boot bench has no fingers) */
+            setup_cancel(t); progression_setup_done(t);
+            ESP_LOGI(TAG, "setup: first-run flow cleared - no welcome owed (survives a reboot)");
         }
         else { setup_begin(t); ESP_LOGI(TAG, "setup: welcome page up (tap through on the glass)"); }
     } else if (!strcmp(c, "battery")) {              /* battery <pct> [charging|full|plugged]|real|page [off]: a staged gauge, the page */
@@ -1811,6 +1880,10 @@ static bool improv_feed(uint8_t ch) {
 
 #endif   /* DIR_IMPROV */
 void director_init(void) {
+#ifdef CONFIG_POCKET_TANK_WIFI
+    extern const net_llm_seam_t *net_llm_esp_seam(void);
+    net_llm_set_seam(net_llm_esp_seam());   /* Task 13c: bind the radio/HTTP/NVS seam */
+#endif
 #if CON_OK
     if (s_ok) return;                                        /* update mode brought it up already */
     s_ok = con_install();
@@ -1884,4 +1957,15 @@ void director_poll(tank_t *t) {
 #else
     (void)t;
 #endif
+    wifi_console_poll(director_wifi_out, NULL);   /* Task 13a: drain the in-flight scan/join into WIFI| lines */
+    net_llm_poll(director_wifi_out, NULL);        /* Task 13c: drain the in-flight chat turn into CHAT| lines */
+    int64_t su, sat;                              /* one post-join NTP result, if the seam got one: apply through the boot rebase */
+    if (wifi_console_take_clock_sync(&su, &sat)) device_clock_sync_join(su, sat);
+}
+
+/* The BLE companion bridge's entry (Task A3): one console line, the exact
+ * path a serial line takes (run()). TANK TASK ONLY — the same task that
+ * calls director_poll; `line` is mutated in place (run() tokenizes it). */
+void director_command(tank_t *t, char *line) {
+    run(t, line);
 }

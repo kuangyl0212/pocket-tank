@@ -1,5 +1,7 @@
 set(SRCS main.c director.c brightness.c batlog.c codec_port.c advisor_llm_esp.c battery_port_axp2101.c imu_port_qmi8658.c
-         update_mode.c model_trailer.c link_dev.c)
+         update_mode.c model_trailer.c link_dev.c
+         "${CMAKE_CURRENT_LIST_DIR}/../../common/companion_ui.c"
+         "${CMAKE_CURRENT_LIST_DIR}/../../common/touch_ui.c")
 if(NOT CONFIG_POCKET_TANK_P4)   # THE BLACK BOX and THE I2C BUS GUARD (0.4.3): the pocket boards only. The big screens have never run them (blackbox.h)
     list(APPEND SRCS blackbox.c blackbox_ring.c i2c_guard.c)
 else()                           # (0.4.4) the big screens: the breadcrumb alone, in RTC memory (blackbox_p4.c)
@@ -10,10 +12,30 @@ endif()
 if(CONFIG_POCKET_TANK_RADIO_HOSTED)   # the P4 with its C6 (tools/flash_p4.sh --radio): the tank link through the relay; the network port over
                                       # the same C6 (0.4.4: net_port_esp.c's NET_HOSTED blocks, docs/home-wifi-0.4.4.md)
     list(APPEND SRCS net_port_esp.c link_port_hosted.c radio_hosted.c radio_up.c radio_mem.c)
-elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the P4 without: every network ask refused, the board marker kept
+elseif(CONFIG_POCKET_TANK_WIFI)      # the SuperMini companion: the S3's own station, up on demand over the BLE console; the tank link stays the stub
+    list(APPEND SRCS net_port_esp.c link_port_stub.c)
+elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the shipping default: every network ask refused, the board marker kept
     list(APPEND SRCS net_port_stub.c link_port_stub.c)
 else()
     list(APPEND SRCS net_port_esp.c link_spike.c link_port_espnow.c)
+endif()
+# Task 11: the TCP companion transport. The real socket transport builds only
+# with CONFIG_POCKET_TANK_REMOTE (the Wi-Fi companion image); every other image
+# links the stub so the BLE console, director and bridge are unchanged.
+if(CONFIG_POCKET_TANK_REMOTE)
+    list(APPEND SRCS net_remote.c remote_ring.c)
+else()
+    list(APPEND SRCS net_remote_stub.c)
+endif()
+list(APPEND SRCS "${CMAKE_CURRENT_LIST_DIR}/../../common/wifi_console.c")   # Task 13a: the on-demand wifi console (the same translation over every port)
+# brain_cred.c is NVS/MAC-only (no radio, no HTTP), so it compiles in every
+# image; the WIFI-only net_brain.c above is its only HTTP consumer.
+list(APPEND SRCS brain_cred.c)
+list(APPEND SRCS "${CMAKE_CURRENT_LIST_DIR}/../../common/brain_token.c" "${CMAKE_CURRENT_LIST_DIR}/../../common/brain_cmd.c" "${CMAKE_CURRENT_LIST_DIR}/../../common/brain_reply.c")
+if(CONFIG_POCKET_TANK_WIFI)   # Task 13c: board-direct chat over the S3's own radio (core + device seam)
+    list(APPEND SRCS net_llm.c net_llm_esp.c net_brain.c)
+else()                        # no-radio / hosted / espnow: a plain no-wifi stub, never a link error
+    list(APPEND SRCS net_llm_stub.c)
 endif()
 if(CONFIG_POCKET_TANK_DISPLAY_SH8601)
     list(APPEND SRCS display_port_sh8601.c)
@@ -42,12 +64,33 @@ endif()
 if("$ENV{PT_P4_RADIO}" STREQUAL "1")   # ... and, with its radio, the hosted stack (firmware/radio: the components come in with this alone)
     list(APPEND REQ pt_radio_deps esp_hosted esp_wifi_remote)
 endif()
+if(CONFIG_BT_ENABLED)   # the companion app's BLE console bridge (Tasks A2-A5)
+    list(APPEND SRCS ble_line.c ble_stat.c ble_scene.c ble_tank.c ble_tank_sched.c ble_tank_frame.c ble_event.c ble_bridge.c)
+    list(APPEND REQ bt)
+endif()
 idf_component_register(
     SRCS ${SRCS}
     INCLUDE_DIRS "."
     REQUIRES ${REQ}
     EMBED_FILES "tokenizer.bin" "../../assets/sounds/sounds.bin"
 )
+if(CONFIG_BT_ENABLED)
+    # bt exports no public include dirs in IDF 5.4 (its INTERFACE_INCLUDE_DIRECTORIES
+    # is empty), so REQUIRES bt alone cannot reach NimBLE headers. Include them
+    # directly -- the same headers esp_hid/wifi_provisioning compile against.
+    target_include_directories(${COMPONENT_LIB} PRIVATE
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/porting/nimble/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/porting/npl/freertos/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/services/gap/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/services/gatt/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/esp-hci/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/port/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/transport/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/util/include"
+        "$ENV{IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/store/ram/include")
+endif()
 # THE POWER BENCH (0.4.4, docs/home-power-0.4.4.md): the console's `p4sleep` (the Waveshare boards) and `tab5off` (the
 # Tab5) are measuring tools, not the keeper's: only a build asked for with PT_POWER_BENCH=1 carries them (about 6.7 KB on
 # the 10.1). The flash scripts pass -DPT_POWER_BENCH=0|1 on every build (the cache's value is then never a stale one);
@@ -62,7 +105,7 @@ if("${PT_POWER_BENCH}" STREQUAL "1")
 endif()
 # THE APP'S ROOM (0.4.2): the serial console, the battery log, the update page's mode, the Wi-Fi port and the tank
 # link's device side never draw a frame or run the model: compiled for size (tankcore's CMakeLists has the shared ones)
-set_source_files_properties(director.c batlog.c update_mode.c net_port_esp.c link_dev.c blackbox.c blackbox_ring.c blackbox_p4.c PROPERTIES COMPILE_OPTIONS "-Os")
+set_source_files_properties(director.c batlog.c update_mode.c net_port_esp.c link_dev.c blackbox.c blackbox_ring.c blackbox_p4.c net_llm.c net_llm_esp.c PROPERTIES COMPILE_OPTIONS "-Os")
 if(CONFIG_POCKET_TANK_RADIO_HOSTED)   # (0.4.4: lwIP joins the radio image) the radio's own cold files and the model's trailer, the
                                       # codec's start-up (the 0.4.3 size report's cut 4, without the battery, IMU and backlight polls;
                                       # not link_port_hosted.c, whose send and drain run every tick while linked)

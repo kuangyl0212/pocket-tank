@@ -1,0 +1,703 @@
+/* selftest_ui_state.c -- Task 6: the board's half of the companion App pages.
+ *
+ * The phone renders setup / shop / settings / fish card from real board state
+ * over the existing NUS link. This host gate exercises the firmware-side API
+ * before any App page exists:
+ *
+ *   - the four page snapshots are compact JSON with the keys and types the
+ *     pages read; no floating point; every response <= 2 KB (asserted here,
+ *     measured, not eyeballed);
+ *   - an action buys from the wallet and the balance reads back changed;
+ *   - a rejected action (short on coins, bad slot, unknown command) returns a
+ *     stable error code, leaves state whole, never crashes;
+ *   - a settings toggle reads back through the same snapshot;
+ *   - a multibyte (Chinese) fish name travels through unchanged.
+ *
+ * Plain C, no JSON library: the tiny reader at the bottom pulls one value out
+ * of the snapshot the same way the App's decoder will (key, colon, value).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+#include "tank.h"
+#include "progression.h"
+#include "setup.h"
+#include "advisor.h"
+#include "ui_state.h"
+#include "touch_ui.h"
+#include "pt_screen.h"
+
+static tank_t T;
+static int fails;
+#define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", (msg)); fails++; } } while (0)
+
+#define MAX_RESP 2100
+
+/* ---- minimal JSON reader (one value at a time; enough for these snapshots) ---- */
+
+/* find `"key"` in json; return the pointer right after the colon, or NULL. */
+static const char *j_after(const char *json, const char *key) {
+    char pat[64];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return NULL;
+    p += strlen(pat);
+    while (*p == ' ' || *p == ':') p++;
+    return p;
+}
+
+static bool j_str(const char *json, const char *key, char *out, size_t cap) {
+    const char *p = j_after(json, key);
+    if (!p || *p != '"') return false;
+    p++;
+    size_t n = 0;
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) { p++; }
+        if (n + 1 < cap) out[n++] = *p;
+        p++;
+    }
+    out[n] = '\0';
+    return true;
+}
+
+static bool j_int(const char *json, const char *key, long *out) {
+    const char *p = j_after(json, key);
+    if (!p) return false;
+    char *end;
+    long v = strtol(p, &end, 10);
+    if (end == p) return false;
+    *out = v;
+    return true;
+}
+
+static bool j_bool(const char *json, const char *key, bool *out) {
+    const char *p = j_after(json, key);
+    if (!p) return false;
+    if (!strncmp(p, "true", 4)) { *out = true; return true; }
+    if (!strncmp(p, "false", 5)) { *out = false; return true; }
+    return false;
+}
+
+static const char *j_arr_after(const char *json, const char *key) {
+    const char *p = j_after(json, key);
+    if (!p || *p != '[') return NULL;
+    return p + 1;
+}
+
+/* count the top-level objects `{...}` in the array at `key`. */
+static int j_arr_obj_count(const char *json, const char *key) {
+    const char *p = j_arr_after(json, key);
+    if (!p) return -1;
+    int brk = 0, n = 0;
+    for (; *p; p++) {
+        if (*p == '[') brk++;
+        else if (*p == ']') { if (!brk) break; brk--; }
+        else if (*p == '{' && brk == 0) n++;
+    }
+    return n;
+}
+
+/* pointer to the idx-th `{...}` object in the array at `key` (NULL if none). */
+static const char *j_arr_obj(const char *json, const char *key, int idx) {
+    const char *p = j_arr_after(json, key);
+    if (!p) return NULL;
+    int brk = 0, n = 0;
+    for (; *p; p++) {
+        if (*p == '[') brk++;
+        else if (*p == ']') { if (!brk) break; brk--; }
+        else if (*p == '{' && brk == 0) { if (n == idx) return p; n++; }
+    }
+    return NULL;
+}
+
+static void fresh_tank(void) {
+    setup_cancel(&T);
+    memset(&T, 0, sizeof T);
+    tank_init(&T, 20261208);
+    tank_new_population(&T);
+    progression_sd_grant(&T, 500);
+    ui_state_bind(&T);
+    ui_port_remote_reset();
+}
+
+/* a well-formed object snapshot: opens and closes with braces, no leading clip. */
+static bool looks_json(const char *s) {
+    while (*s == ' ' || *s == '\n') s++;
+    if (*s != '{') return false;
+    const char *e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\n')) e--;
+    return e > s && e[-1] == '}';
+}
+
+static size_t g_size[UI_PAGE_N];
+
+static int selftest_pages(void) {
+    int start = fails;
+    char buf[MAX_RESP];
+    long v; bool b; char s[128];
+
+    /* --- setup snapshot --- */
+    CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETUP) == UI_OK, "setup json ok");
+    CHECK(looks_json(buf), "setup: snapshot is a closed JSON object");
+    g_size[UI_PAGE_SETUP] = strlen(buf);
+    CHECK(g_size[UI_PAGE_SETUP] <= 2048, "setup snapshot <= 2 KB");
+    CHECK(j_bool(buf, "pending", &b), "setup: pending bool");
+    CHECK(j_bool(buf, "active", &b), "setup: active bool");
+    CHECK(j_int(buf, "page", &v), "setup: page int");
+    CHECK(j_str(buf, "flow", s, sizeof s), "setup: flow string");
+    CHECK(j_int(buf, "fish", &v), "setup: fish int");
+    CHECK(j_int(buf, "newborn", &v), "setup: newborn int");
+    CHECK(j_str(buf, "name", s, sizeof s), "setup: name string");
+
+    /* --- shop snapshot --- */
+    CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SHOP) == UI_OK, "shop json ok");
+    CHECK(looks_json(buf), "shop: snapshot is a closed JSON object");
+    g_size[UI_PAGE_SHOP] = strlen(buf);
+    CHECK(g_size[UI_PAGE_SHOP] <= 2048, "shop snapshot <= 2 KB");
+    CHECK(j_int(buf, "balance", &v), "shop: balance int");
+    CHECK(j_int(buf, "earned", &v), "shop: earned int");
+    int items = j_arr_obj_count(buf, "items");
+    CHECK(items == SD_ITEM_COUNT, "shop: items array holds every SD item");
+    const char *it0 = j_arr_obj(buf, "items", 0);
+    CHECK(it0 != NULL, "shop: first item present");
+    long id, price, nxt; bool owned;
+    CHECK(it0 && j_int(it0, "id", &id), "shop: item id int");
+    CHECK(it0 && j_str(it0, "name", s, sizeof s), "shop: item name string");
+    CHECK(it0 && j_int(it0, "price", &price), "shop: item price int");
+    CHECK(it0 && j_bool(it0, "owned", &owned), "shop: item owned bool");
+    CHECK(it0 && j_int(it0, "next_price", &nxt), "shop: item next_price int");
+
+    /* --- settings snapshot --- */
+    CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS) == UI_OK, "settings json ok");
+    CHECK(looks_json(buf), "settings: snapshot is a closed JSON object");
+    g_size[UI_PAGE_SETTINGS] = strlen(buf);
+    CHECK(g_size[UI_PAGE_SETTINGS] <= 2048, "settings snapshot <= 2 KB");
+    CHECK(j_bool(buf, "light_on", &b), "settings: light_on bool");
+    CHECK(j_bool(buf, "light_auto", &b), "settings: light_auto bool");
+    CHECK(j_int(buf, "light_idle_s", &v), "settings: light_idle_s int");
+    CHECK(j_bool(buf, "screen_turned", &b), "settings: screen_turned bool");
+    CHECK(j_bool(buf, "orient_lock", &b), "settings: orient_lock bool");
+    CHECK(j_bool(buf, "autofeed_off", &b), "settings: autofeed_off bool");
+    CHECK(j_bool(buf, "trickle_off", &b), "settings: trickle_off bool");
+    CHECK(j_str(buf, "version", s, sizeof s), "settings: version string");
+
+    /* --- fish card snapshot --- */
+    CHECK(ui_state_json_slot(buf, sizeof buf, UI_PAGE_CARD, 0) == UI_OK, "card json ok");
+    CHECK(looks_json(buf), "card: snapshot is a closed JSON object");
+    g_size[UI_PAGE_CARD] = strlen(buf);
+    CHECK(g_size[UI_PAGE_CARD] <= 2048, "card snapshot <= 2 KB");
+    CHECK(j_bool(buf, "valid", &b), "card: valid bool");
+    CHECK(j_str(buf, "name", s, sizeof s), "card: name string");
+    CHECK(j_str(buf, "stage", s, sizeof s), "card: stage string");
+    CHECK(j_int(buf, "stage_i", &v), "card: stage_i int");
+    CHECK(j_int(buf, "hunger", &v), "card: hunger int");
+    CHECK(j_int(buf, "trust", &v), "card: trust int");
+    CHECK(j_bool(buf, "sellable", &b), "card: sellable bool");
+    CHECK(j_int(buf, "value", &v), "card: value int");
+
+    /* an out-of-range slot reports invalid, never crashes. */
+    CHECK(ui_state_json_slot(buf, sizeof buf, UI_PAGE_CARD, 99) == UI_OK, "card bad slot json ok");
+    CHECK(j_bool(buf, "valid", &b) && !b, "card: bad slot invalid");
+    return fails - start;
+}
+
+static int selftest_actions(void) {
+    int start = fails;
+    char resp[MAX_RESP], buf[MAX_RESP];
+    int page, err; long bal = 0, after = 0; bool b = false;
+
+    /* --- buy: the wallet moves and reads back through the shop snapshot --- */
+    ui_state_json(buf, sizeof buf, UI_PAGE_SHOP);
+    CHECK(j_int(buf, "balance", &bal), "shop: balance before buy");
+    int rc = ui_state_dispatch(&T, "buy 0", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "buy 0 accepted");
+    CHECK(page == UI_PAGE_SHOP, "buy refreshes the shop page");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SHOP);
+    CHECK(j_int(buf, "balance", &after), "shop: balance after buy");
+    CHECK(after == bal - SD_PRICE_PLANT, "buy spent exactly the plant's price");
+
+    /* --- rejected: short on coins -> UI_ERR_SHORT, balance whole --- */
+    progression_sd_grant(&T, -T.sd_balance);
+    CHECK(T.sd_balance == 0, "wallet emptied for the short test");
+    rc = ui_state_dispatch(&T, "buy 1", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK, "buy short rejected");
+    CHECK(err == UI_ERR_SHORT, "rejection code: short");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SHOP);
+    CHECK(j_int(buf, "balance", &after) && after == 0, "rejected buy left the wallet whole");
+
+    /* --- rejected: bad slot -> UI_ERR_BAD_ARG --- */
+    rc = ui_state_dispatch(&T, "sell 99", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "sell bad slot: bad_arg");
+
+    /* --- rejected: unknown command -> UI_ERR_BAD_CMD --- */
+    rc = ui_state_dispatch(&T, "frobnicate", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_CMD, "unknown command: bad_cmd");
+
+    /* --- strict argument parse: garbage must not collapse to 0 --- */
+    rc = ui_state_dispatch(&T, "buy xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "buy non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "sell xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "sell non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "card xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "card non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "setup pick xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "pick non-numeric: bad_arg");
+    rc = ui_state_dispatch(&T, "setup color xyz", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "color non-numeric: bad_arg");
+
+    /* --- missing required argument -> bad_cmd; malformed value -> bad_arg --- */
+    rc = ui_state_dispatch(&T, "set", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_CMD, "set with no key: bad_cmd");
+    rc = ui_state_dispatch(&T, "set light", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "set light with no value: bad_arg");
+
+    /* --- not_owned rejection leaves the wallet whole --- */
+    progression_sd_grant(&T, 500);
+    long owned_wallet = T.sd_balance;
+    rc = ui_state_dispatch(&T, "buy 0", resp, sizeof resp, &page, &err);   /* plant already owned */
+    CHECK(rc != UI_OK && err == UI_ERR_NOT_OWNED, "re-buy owned item: not_owned");
+    CHECK(T.sd_balance == owned_wallet, "not_owned rejection left the wallet whole");
+
+    /* --- settings toggle: off then on, read back through the snapshot --- */
+    progression_sd_grant(&T, 500);
+    rc = ui_state_dispatch(&T, "set autofeed off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_SETTINGS, "set autofeed off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "autofeed_off", &b) && b, "autofeed off reads back true");
+    rc = ui_state_dispatch(&T, "set autofeed on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set autofeed on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "autofeed_off", &b) && !b, "autofeed on reads back false");
+
+    /* --- unknown setting key -> bad_arg, no half-apply --- */
+    rc = ui_state_dispatch(&T, "set volume 11", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "unknown setting key: bad_arg");
+
+    /* --- multibyte fish name passes through untouched --- */
+    const char *cn = "小蓝";
+    strncpy(T.fish[0].name, cn, sizeof T.fish[0].name - 1);
+    T.fish[0].name[sizeof T.fish[0].name - 1] = '\0';
+    ui_state_json_slot(buf, sizeof buf, UI_PAGE_CARD, 0);
+    char name[64];
+    CHECK(j_str(buf, "name", name, sizeof name), "card: name read back");
+    CHECK(strcmp(name, cn) == 0, "Chinese name round-trips byte-for-byte");
+
+    /* --- framing tokens --- */
+    CHECK(!strcmp(ui_page_name(UI_PAGE_SETUP), "setup"), "page token: setup");
+    CHECK(!strcmp(ui_page_name(UI_PAGE_SHOP), "shop"), "page token: shop");
+    CHECK(!strcmp(ui_page_name(UI_PAGE_SETTINGS), "settings"), "page token: settings");
+    CHECK(!strcmp(ui_page_name(UI_PAGE_CARD), "card"), "page token: card");
+    CHECK(!strcmp(ui_err_token(UI_ERR_SHORT), "short"), "err token: short");
+    CHECK(!strcmp(ui_err_token(UI_ERR_BAD_ARG), "bad_arg"), "err token: bad_arg");
+    CHECK(!strcmp(ui_err_token(UI_ERR_NOT_OWNED), "not_owned"), "err token: not_owned");
+    CHECK(!strcmp(ui_err_token(UI_ERR_BUSY), "busy"), "err token: busy");
+    CHECK(!strcmp(ui_err_token(UI_ERR_BAD_CMD), "bad_cmd"), "err token: bad_cmd");
+    return fails - start;
+}
+
+/* R19: a name typed on the phone survives in UTF-8. FISH_NAME_MAX stays 7
+ * bytes; whole codepoints only, never half a character; ASCII still lowercases. */
+static int selftest_name_utf8(void) {
+    int start = fails;
+    fresh_tank();
+    setup_begin_rename(&T, 0);
+    CHECK(setup_active(), "rename page open for the name test");
+    int page, err; char resp[MAX_RESP];
+
+    /* (a) a two-CJK name travels through untouched, byte-identical */
+    const char *cn = "小蓝";
+    CHECK(setup_type_text(&T, cn), "Chinese name accepted");
+    CHECK(strcmp(T.fish[0].name, cn) == 0, "Chinese name stored byte-identical");
+    CHECK(strlen(T.fish[0].name) == 6, "two CJK chars = 6 bytes");
+    CHECK(T.fish[0].name[FISH_NAME_MAX] == '\0', "name NUL-terminated in its 8-byte slot");
+
+    /* the same Chinese name rides the `setup name` dispatch line */
+    CHECK(ui_state_dispatch(&T, "setup name 小蓝", resp, sizeof resp, &page, &err) == UI_OK,
+          "setup name dispatch accepts Chinese");
+    CHECK(strcmp(T.fish[0].name, cn) == 0, "dispatch stored Chinese byte-identical");
+
+    /* (b) ASCII still lowercases (trained-name tables and saves rely on it) */
+    CHECK(setup_type_text(&T, "MIRA"), "uppercase ASCII accepted");
+    CHECK(strcmp(T.fish[0].name, "mira") == 0, "uppercase ASCII lowercases");
+    CHECK(setup_type_text(&T, "mira"), "lowercase ASCII accepted");
+    CHECK(strcmp(T.fish[0].name, "mira") == 0, "lowercase ASCII kept");
+
+    /* (c) four CJK chars truncate at a codepoint boundary: two whole chars, 6 B */
+    const char *four = "小蓝小鱼";
+    CHECK(setup_type_text(&T, four), "four-CJK name accepted");
+    CHECK(strlen(T.fish[0].name) <= FISH_NAME_MAX, "stored name <= 7 bytes");
+    CHECK(strcmp(T.fish[0].name, "小蓝") == 0, "truncated to whole CJK chars, no half codepoint");
+
+    /* (d) a pure-ASCII 8-char name truncates to 7 bytes */
+    CHECK(setup_type_text(&T, "abcdefgh"), "8-char ASCII accepted");
+    CHECK(strlen(T.fish[0].name) == 7, "ASCII truncated to 7 bytes");
+    CHECK(strcmp(T.fish[0].name, "abcdefg") == 0, "ASCII keeps the first seven");
+
+    /* (e) empty / blank still reject, nothing written */
+    CHECK(!setup_type_text(&T, ""), "empty name rejected");
+    CHECK(!setup_type_text(&T, "   "), "blank name rejected");
+
+    setup_cancel(&T);
+    return fails - start;
+}
+
+/* Companion App gesture verb contract (Task F2 regression).
+ *
+ * The phone's tank view streams the raw finger as four NUS lines:
+ *   `ui press <x> <y>`, `ui drag <x> <y>`, `ui release <x> <y>`,
+ *   `ui tap <x> <y>` (panel integers 0..239). The board must treat each as a
+ *   touch on the live tank - never answer `bad_cmd` - and press / drag /
+ *   release must land on the touch port as a down / move / lift sequence.
+ * Coordinate clamping stays on the App side: an out-of-range coordinate is a
+ *   `bad_arg` here, not a silently clamped tap. */
+static int selftest_companion_gestures(void) {
+    int start = fails;
+    fresh_tank();
+    char resp[MAX_RESP];
+    int page, err;
+
+    /* (a) the four lines the App really sends are recognized as touch verbs,
+     * not rejected as an unknown command. */
+    const char *verbs[][2] = {
+        {"press 120 120",   "press"},
+        {"drag 121 140",    "drag"},
+        {"release 121 150", "release"},
+        {"tap 120 120",     "tap"},
+    };
+    for (size_t k = 0; k < sizeof verbs / sizeof verbs[0]; k++) {
+        int rc = ui_state_dispatch(&T, verbs[k][0], resp, sizeof resp, &page, &err);
+        CHECK(rc != UI_ERR_BAD_CMD && err != UI_ERR_BAD_CMD,
+              "gesture verb accepted (not bad_cmd)");
+        CHECK(page == UI_PAGE_TANK, "gesture verb targets the tank page");
+    }
+
+    /* (b) the press / drag / release stroke reaches the engine in order:
+     * press marks the finger down, drag keeps the stroke on the glass, the
+     * lift leaves no stuck hold or drag. */
+    fresh_tank();
+    int rc = ui_state_dispatch(&T, "press 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "press 120,120 accepted");
+    CHECK(T.press_known, "press fed tank_touch_press: press_known set");
+    rc = ui_state_dispatch(&T, "drag 121 140", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "drag 121,140 accepted");
+    CHECK(T.drag_active, "drag fed tank_touch_drag: drag_active set");
+    rc = ui_state_dispatch(&T, "release 121 150", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "release 121,150 accepted");
+    tank_tick(&T, 1.0f / 30.0f, advisor_rules);
+    CHECK(!T.hold_active && !T.drag_active, "lift leaves no stuck press");
+
+    /* (c) out-of-range coordinates stay bad_arg: clamping is the App's job. */
+    rc = ui_state_dispatch(&T, "tap 240 0", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tap x=240: bad_arg");
+    rc = ui_state_dispatch(&T, "tap -1 0", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tap x=-1: bad_arg");
+    return fails - start;
+}
+
+/* Item 1: a tap from the phone (`ui touch <x> <y>`) reaches the live tank.
+ * Panel 0..239 -> square world via pt_panel_to_world; one press held a single
+ * frame, then released; bad coordinates are bad_arg. */
+static int selftest_touch(void) {
+    int start = fails;
+    fresh_tank();
+    int page, err; char resp[MAX_RESP];
+
+    /* (a) an interior panel point lands at the world point the port helper gives */
+    int ex, ey;
+    CHECK(pt_panel_to_world(10, 20, &ex, &ey), "panel 10,20 maps inside the glass");
+    int rc = ui_state_dispatch(&T, "touch 10 20", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch 10 20 accepted");
+    CHECK(page == UI_PAGE_TANK, "touch targets the tank page");
+    CHECK((int)T.tap_x == ex && (int)T.tap_y == ey, "tap landed at the mapped world point");
+
+    /* (b) corners: 0,0 -> world 0,0; 239,239 -> the clamped max world point */
+    int e0x, e0y, e1x, e1y;
+    CHECK(pt_panel_to_world(0, 0, &e0x, &e0y), "panel 0,0 maps inside the glass");
+    CHECK(e0x == 0 && e0y == 0, "panel 0,0 maps to world 0,0");
+    CHECK(pt_panel_to_world(239, 239, &e1x, &e1y), "panel 239,239 maps inside the glass");
+    CHECK(e1x >= 0 && e1x < PT_WORLD_W && e1y >= 0 && e1y < PT_WORLD_H,
+          "corner maps inside the clamped world bounds");
+    /* the bottom-right corner registers a tap at the helper's own point */
+    rc = ui_state_dispatch(&T, "touch 239 239", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch 239,239 accepted");
+    CHECK((int)T.tap_x == e1x && (int)T.tap_y == e1y, "corner tap landed at the max world point");
+    /* the top-left corner is a surface point: accepted, never a stuck press */
+    rc = ui_state_dispatch(&T, "touch 0 0", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch 0,0 accepted");
+
+    /* (c) out-of-range / non-numeric / missing operand -> bad_arg */
+    rc = ui_state_dispatch(&T, "touch 300 5", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "touch out of range: bad_arg");
+    rc = ui_state_dispatch(&T, "touch x 5", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "touch non-numeric x: bad_arg");
+    rc = ui_state_dispatch(&T, "touch 5", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "touch missing y: bad_arg");
+
+    /* (d) the press releases after the next tick: the tank is not stuck pressed */
+    fresh_tank();
+    rc = ui_state_dispatch(&T, "touch 100 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "touch before the release check accepted");
+    CHECK(T.drag_active, "the synthetic press holds a frame before release");
+    tank_tick(&T, 1.0f / 30.0f, advisor_rules);
+    CHECK(!T.hold_active && !T.drag_active, "press released after the next tick");
+    return fails - start;
+}
+
+/* The synthetic-finger verbs and the explicit card verb (Task F1). Press / drag /
+ * release keep the finger down between verbs; `tap` is one quick press+release;
+ * `knock` reaches the water only; `card` answers card buttons and reports a hit
+ * or `no_hit`; `tool` picks up / puts back a tool through the shared TOOL_* enum. */
+static int selftest_touch_verbs(void) {
+    int start = fails;
+    char resp[MAX_RESP], cmd[32];
+    int page, err;
+
+    /* --- tool verb: the shared TOOL_HAND / TOOL_SPONGE / TOOL_SCISSORS enum --- */
+    fresh_tank();
+    int rc = ui_state_dispatch(&T, "tool sponge", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_SPONGE, "tool sponge: sponge in hand");
+    rc = ui_state_dispatch(&T, "tool scissors", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_SCISSORS, "tool scissors: scissors in hand");
+    rc = ui_state_dispatch(&T, "tool hand", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_HAND, "tool hand: bare hands again");
+    rc = ui_state_dispatch(&T, "tool breed", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tool breed: bad_arg");
+    rc = ui_state_dispatch(&T, "tool", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tool with no operand: bad_arg");
+
+    /* --- `card` verb: a miss reports no_hit; a chip DONE reports a hit --- */
+    fresh_tank();
+    T.n_fish = 0;                                   /* no fish card owns the glass */
+    rc = ui_state_dispatch(&T, "card 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "card miss accepted");
+    long hit = 1;
+    CHECK(j_int(resp, "hit", &hit) && hit == 0, "card miss: hit=0");
+    char tok[32];
+    CHECK(j_str(resp, "r", tok, sizeof tok) && !strcmp(tok, "no_hit"), "card miss: r=no_hit");
+
+    T.tool = TOOL_SPONGE;
+    int cpx, cpy; pt_world_to_panel(5, 5, &cpx, &cpy);
+    snprintf(cmd, sizeof cmd, "card %d %d", cpx, cpy);
+    rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "card chip hit accepted");
+    CHECK(j_int(resp, "hit", &hit) && hit == 1, "card hit: hit=1");
+    long act = 0;
+    CHECK(j_int(resp, "act", &act) && act > 0, "card hit: carries an action code");
+    CHECK(j_str(resp, "btn", tok, sizeof tok) && !strcmp(tok, "tool"), "card hit: btn=tool");
+    CHECK(T.tool == TOOL_HAND, "the chip DONE put the tool back");
+
+    /* --- knock reaches the water tap at the mapped point --- */
+    int ex, ey;
+    pt_panel_to_world(60, 60, &ex, &ey);
+    rc = ui_state_dispatch(&T, "knock 60 60", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && (int)T.tap_x == ex && (int)T.tap_y == ey, "knock lands at the mapped point");
+
+    /* --- press / drag / release lifecycle; a drag with no finger down is refused --- */
+    rc = ui_state_dispatch(&T, "press 100 100", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "press accepted");
+    rc = ui_state_dispatch(&T, "drag 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "drag accepted");
+    rc = ui_state_dispatch(&T, "release 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "release accepted");
+    rc = ui_state_dispatch(&T, "drag 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK, "drag with no finger down rejected");
+    rc = ui_state_dispatch(&T, "release 110 100", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK, "release with no finger down rejected");
+
+    /* --- I2: a dropped link's held finger drops on reset; reconnect taps work --- */
+    ui_port_remote_reset();
+    CHECK(ui_port_selected_card() == -1, "remote reset clears the selected card");
+    CHECK(ui_port_take_action() == TOUCH_UI_NONE, "remote reset clears the pending action");
+
+    /* --- a card up: tapping the fish opens it; the drag stroke stays off the
+     * water while the card owns the glass (the core holds the dismissal parity) --- */
+    fresh_tank();
+    T.n_fish = 1; T.fish[0].x = 120.0f; T.fish[0].y = 150.0f; T.fish[0].away = false;
+    int fpx, fpy; pt_world_to_panel(120, 150, &fpx, &fpy);
+    snprintf(cmd, sizeof cmd, "tap %d %d", fpx, fpy);
+    rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "tap on the fish accepted");
+    long tap_act = -1;
+    CHECK(j_int(resp, "act", &tap_act), "tap reply carries an act code");
+    CHECK(tap_act == TOUCH_UI_CARD_OPEN, "tap on the fish reports CARD_OPEN");
+    CHECK(ui_port_selected_card() == 0, "tap on the fish opens its card");
+    ui_state_dispatch(&T, "press 120 150", resp, sizeof resp, &page, &err);
+    ui_state_dispatch(&T, "drag 60 60", resp, sizeof resp, &page, &err);
+    CHECK(ui_port_selected_card() == 0, "drag with a card up keeps the card open");
+    ui_state_dispatch(&T, "release 60 60", resp, sizeof resp, &page, &err);
+
+    /* --- strict coordinate parse across the finger verbs --- */
+    const char *bad[][2] = {
+        {"tap 300 5", "tap out of range x"},  {"tap -1 5", "tap negative x"},
+        {"tap x 5", "tap non-numeric"},       {"tap 5", "tap missing y"},
+        {"card 240 5", "card out of range x"}, {"press 5", "press missing y"},
+        {"drag x y", "drag non-numeric"},     {"knock 5 300", "knock out of range y"},
+    };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        rc = ui_state_dispatch(&T, bad[k][0], resp, sizeof resp, &page, &err);
+        CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, bad[k][1]);
+    }
+    return fails - start;
+}
+
+/* Task 7: the App owns gesture grouping; the board executes one click per line.
+ * Three remote taps must move neither the light nor the spook - no local
+ * multi-tap judgement here. `ui light` settles the light; `ui startle x y`
+ * spooks the school at the mapped point. */
+static int selftest_light_startle(void) {
+    int start = fails;
+    fresh_tank();
+    char resp[MAX_RESP];
+    int page, err;
+
+    /* (a) three single remote taps: no light flip, no startle, no burst count */
+    bool lit0 = T.night;
+    for (int i = 0; i < 3; i++) tank_touch_tap_once(&T, 200, 200);
+    for (int i = 0; i < 60; i++) tank_tick(&T, 1.0f / 60.0f, advisor_rules);
+    CHECK(T.night == lit0, "three single taps did not move the light");
+    CHECK(!T.startled, "three single taps did not startle on their own");
+    CHECK(T.tap_count == 0, "remote taps do not enter the burst count");
+
+    /* (b) `ui light` settles the light the other way */
+    int rc = ui_state_dispatch(&T, "light", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "ui light accepted");
+    CHECK(page == UI_PAGE_TANK, "ui light targets the tank page");
+    for (int i = 0; i < 60; i++) tank_tick(&T, 1.0f / 60.0f, advisor_rules);
+    CHECK(T.night != lit0, "ui light settled the light");
+
+    /* (c) `ui startle 120 120` spooks the school at the mapped point */
+    fresh_tank();
+    rc = ui_state_dispatch(&T, "startle 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "ui startle accepted");
+    CHECK(T.startled, "ui startle startled the school");
+    return fails - start;
+}
+
+static int selftest_extra(void) {
+    int start = fails;
+    char resp[MAX_RESP], buf[MAX_RESP];
+    int page, err; bool b = false;
+
+    fresh_tank();
+
+    /* --- valid sell: a third fish leaves and the wallet rises --- */
+    while (T.n_fish < 3) { if (tank_add_fish(&T, 0, 1) < 0) break; }
+    progression_newborn_done(&T);
+    int s = T.n_fish - 1;
+    CHECK(progression_fish_sellable(&T, s), "a third fish is sellable in this gate");
+    if (progression_fish_sellable(&T, s)) {
+        long before = T.sd_balance; int n0 = T.n_fish;
+        char cmd[16]; snprintf(cmd, sizeof cmd, "sell %d", s);
+        int rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+        CHECK(rc == UI_OK && page == UI_PAGE_CARD, "valid sell accepted");
+        CHECK(T.n_fish == n0 - 1, "sell removed the fish");
+        CHECK(T.sd_balance > before, "sell paid the wallet");
+    }
+
+    /* --- feed / clean accepted on the tank page --- */
+    int rc = ui_state_dispatch(&T, "feed", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_TANK, "feed accepted");
+    rc = ui_state_dispatch(&T, "clean", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_TANK, "clean accepted");
+
+    /* --- non-autofeed setting keys round-trip through the snapshot --- */
+    rc = ui_state_dispatch(&T, "set orient lock", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set orient lock accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "orient_lock", &b) && b, "orient lock reads back true");
+    rc = ui_state_dispatch(&T, "set orient unlock", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set orient unlock accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "orient_lock", &b) && !b, "orient unlock reads back false");
+
+    rc = ui_state_dispatch(&T, "set trickle off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set trickle off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "trickle_off", &b) && b, "trickle off reads back true");
+    rc = ui_state_dispatch(&T, "set trickle on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set trickle on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "trickle_off", &b) && !b, "trickle on reads back false");
+
+    rc = ui_state_dispatch(&T, "set auto off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set auto off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_auto", &b) && !b, "auto off reads back false");
+    rc = ui_state_dispatch(&T, "set auto on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set auto on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_auto", &b) && b, "auto on reads back true");
+
+    rc = ui_state_dispatch(&T, "set light off", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set light off accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_on", &b) && !b, "light off reads back false");
+    rc = ui_state_dispatch(&T, "set light on", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "set light on accepted");
+    ui_state_json(buf, sizeof buf, UI_PAGE_SETTINGS);
+    CHECK(j_bool(buf, "light_on", &b) && b, "light on reads back true");
+
+    /* --- setup happy path: begin -> next -> name -> next --- */
+    rc = ui_state_dispatch(&T, "setup begin", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "setup begin accepted");
+    bool named = false;
+    for (int k = 0; k < 12; k++) {
+        int pg = setup_page();
+        if (pg == SETUP_PG_NAME_A || pg == SETUP_PG_NAME_B) { named = true; break; }
+        rc = ui_state_dispatch(&T, "setup next", resp, sizeof resp, &page, &err);
+        CHECK(rc == UI_OK, "setup next advances");
+    }
+    CHECK(named, "setup reached a name page");
+    rc = ui_state_dispatch(&T, "setup name BUB", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "setup name typed on the name page");
+    rc = ui_state_dispatch(&T, "setup next", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "setup next after name");
+    setup_cancel(&T);
+
+    /* --- card with the slot omitted defaults to slot 0 --- */
+    rc = ui_state_dispatch(&T, "card", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && page == UI_PAGE_CARD, "card omitted slot accepted");
+    CHECK(j_bool(resp, "valid", &b) && b, "card omitted slot shows fish 0");
+
+    /* --- overflow: a snapshot that does not fit says `big`, no clipped body --- */
+    char tiny[24];
+    int big_rc = ui_state_json_slot(tiny, sizeof tiny, UI_PAGE_SHOP, 0);
+    CHECK(big_rc == UI_ERR_BIG, "over-cap snapshot rejected as big");
+    CHECK(tiny[0] != '{', "big reply carries no partial JSON body");
+    CHECK(!strcmp(ui_err_token(UI_ERR_BIG), "big"), "err token: big");
+
+    /* every OK snapshot on the full cap is a closed JSON object */
+    char full[MAX_RESP];
+    CHECK(ui_state_json(full, sizeof full, UI_PAGE_SHOP) == UI_OK && looks_json(full),
+          "shop on full cap is a closed object");
+    return fails - start;
+}
+
+int selftest_ui_state(void) {
+    fresh_tank();
+    fails = 0;
+    fails += selftest_pages();
+    fails += selftest_actions();
+    fails += selftest_extra();
+    fails += selftest_name_utf8();
+    fails += selftest_touch();
+    fails += selftest_companion_gestures();
+    fails += selftest_touch_verbs();
+    fails += selftest_light_startle();
+    if (fails) {
+        printf("%d ui-state check(s) FAILED\n", fails);
+        return 1;
+    }
+    printf("ui-state: setup/shop/settings/card snapshots, buy/reject/settings round-trips, names, sizes: all passed\n");
+    printf("ui-state snapshot bytes: setup=%zu shop=%zu settings=%zu card=%zu (ceiling %d)\n",
+           g_size[UI_PAGE_SETUP], g_size[UI_PAGE_SHOP], g_size[UI_PAGE_SETTINGS],
+           g_size[UI_PAGE_CARD], 2048);
+    return 0;
+}
+
+/* plain-gcc standalone target (make ui-state-test): no SDL, no sim main. */
+#ifdef UI_STATE_STANDALONE_MAIN
+int main(void) { return selftest_ui_state(); }
+#endif

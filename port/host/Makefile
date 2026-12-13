@@ -11,16 +11,21 @@ COMMON  := $(addprefix ../../common/, tank.c advisor.c render.c backgrounds.c ic
 # the sim's file-backed persistence and no-network port stand in for the board's
 SIMPORT := ../../sim/persist_port_sim.c ../../sim/net_port_sim.c
 
-test: test_pt_screen
+test: test_pt_screen test_pt_screen_sq
 	./test_pt_screen
+	./test_pt_screen_sq
 
 test_pt_screen: test_pt_screen.c ../../firmware/main/pt_screen.c ../../firmware/main/pt_screen.h
 	$(CC) $(CFLAGS) -o $@ test_pt_screen.c ../../firmware/main/pt_screen.c -lm
+
+# the companion square world (TANK_240SQ): 448x448, fills the panel, no bars
+test_pt_screen_sq: test_pt_screen.c ../../firmware/main/pt_screen.c ../../firmware/main/pt_screen.h
+	$(CC) $(CFLAGS) -DTANK_240SQ=1 -o $@ test_pt_screen.c ../../firmware/main/pt_screen.c -lm
 
 preview: preview.c ../../firmware/main/pt_screen.c $(COMMON) $(SIMPORT)
 	$(CC) $(CFLAGS) -o $@ preview.c ../../firmware/main/pt_screen.c $(COMMON) $(SIMPORT) -lm
 
 clean:
-	rm -f test_pt_screen preview
+	rm -f test_pt_screen test_pt_screen_sq preview
 
 .PHONY: test preview clean

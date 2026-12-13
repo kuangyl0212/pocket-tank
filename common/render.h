@@ -662,6 +662,8 @@ void   render_set_decor_scratch(void *buf);
  * for a few seconds; amounts that land while it is up add on. Call every
  * frame the live tank is showing (never over a page). */
 void render_sd_toast(const tank_t *t, uint16_t *fb, int stride);
+/* +N 沙币提示的纯绘制：APP 与板端共用；n <= 0 不画。 */
+void render_sd_toast_show(uint16_t *fb, int stride, int n);
 
 /* Reset confirm (2026-09-11): a modal panel over the live tank - "RESET
  * TANK?", what it costs, a NO and a YES button, and a bar draining toward

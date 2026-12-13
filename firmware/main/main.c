@@ -34,9 +34,14 @@
 #include "battery.h"
 #include "imu_port.h"
 #include "director.h"
+#include "ble_bridge.h"
+#include "ble_tank.h"
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
 #include "radio_hosted.h"
 #include "home_net.h"
+#endif
+#ifdef CONFIG_POCKET_TANK_WIFI
+#include "net_brain.h"
 #endif
 #include "update.h"
 #include "advanced.h"
@@ -64,6 +69,7 @@
 #include "notice.h"
 #include "tank_events.h"
 #include "setup.h"
+#include "companion_ui.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_app_desc.h"
@@ -532,6 +538,10 @@ static int64_t saved_stamp_peek(void) {    /* (0.4.4) the stored save's stamp be
 }
 #endif
 static void net_clock_boot(uint16_t *fb) {  /* before the tank exists: the radio has the internal heap to itself */
+#ifdef CONFIG_POCKET_TANK_WIFI
+    (void)fb;
+    return;                                /* Task 13a: on-demand station - the radio comes up only behind `wifi scan|join`, never at boot */
+#endif
 #ifdef CONFIG_POCKET_TANK_RADIO_HOSTED
     /* THE BIG SCREENS (0.4.4, common/home_net.h): no PMIC and no night power-off - a saved network, and the radio update
        done with the C6, and clock_gate.h decides as on a pocket tank (a dormant wake on a good clock does not ask) */
@@ -707,6 +717,11 @@ static void net_clock_rebase(void) {        /* after progression_boot / _wake: a
                                                 old clock (the no-cell 1.8's chip was 9 h behind, 2026-10-24) and a power cut
                                                 before the heartbeat would live that jump */
     ESP_LOGI(TAG, "clock: on real time from now on - nights can be a power-off");
+}
+void device_clock_sync_join(int64_t unix, int64_t at_us) {   /* Task 13a fix round 1: a post-join NTP result, applied the boot's first-sync way */
+    if (!unix) return;
+    s_rebase_unix = unix; s_rebase_us = at_us;
+    net_clock_rebase();
 }
 void device_clock_log(void) {               /* director `clock` */
     char why[80] = "none"; size_t n = sizeof why;
@@ -2357,6 +2372,10 @@ static void tank_task(void *arg) {
        follows the flush (the next prefetch, this log), and the frame's sleep */
     int64_t polls_us = 0, tick_us = 0, wait_us = 0, tail_us = 0, sleep_us = 0, slept_from = 0;
     ESP_LOGI(TAG, "tank task up | heap int %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+#ifdef TANK_240SQ
+    ESP_LOGI(TAG, "tank world: 448x448 square, tank_t %u B (the App snapshot layout); companion UI %s",
+             (unsigned)sizeof(tank_t), companion_ui_enabled() ? "on - the panel shows the tank only" : "off");
+#endif
     wdt_watch_tank_task();
     for (;;) {
         wdt_feed();                              /* once a frame (THE WATCHDOG) */
@@ -2404,6 +2423,8 @@ static void tank_task(void *arg) {
           if (uq != kept_uq) { nvs_u8_put("uq", uq); kept_uq = uq; } }
         touch_port_poll(&tank);
         director_poll(&tank);
+        ble_tank_offer(&tank);            /* Task 3: snapshot the live tank into the one-slot BLE handoff */
+        ble_bridge_poll(&tank);            /* the companion app's BLE console bridge (ble_bridge.h) */
         link_dev_poll(&tank);              /* the tank link with ghost fish, while `link on` (docs/tank-link-0.4.md) */
         int ans = touch_port_confirm_take();
         if (ans == RESET_ANS_ERASE || ans == RESET_ANS_ERASE_WIFI) {   /* (0.4.2) the hold is done: ERASING goes on the glass FIRST - the erase
@@ -2527,7 +2548,12 @@ static void tank_task(void *arg) {
                                                                        does not run here) */ }   /* THE JELLY TANK: no fish tank under it (its clock alone, for the pages' blinks) */
         else {
         ob_wait();                                        /* (the octopus's picture from core 1, done before anything of it moves) */
-        tank_tick(&tank, dt, llm_ok ? advisor_llm_esp : advisor_rules);
+        advisor_fn adv = advisor_rules;
+        if (llm_ok) adv = advisor_llm_esp;
+#ifdef CONFIG_POCKET_TANK_WIFI
+        if (net_brain_ready()) adv = net_brain_advisor;   /* 云端优先 */
+#endif
+        tank_tick(&tank, dt, adv);
         progression_tick(&tank, dt);
         }
         battery_frame(now);
@@ -2542,6 +2568,14 @@ static void tank_task(void *arg) {
                                || link_dev_page_up());             /* (0.4.2, audit TP-1b) link mode's page too: a notice was drawn over it and one
                                                                    tap on DONE closed both, the notice unread */
         { int cue = notice_take_cue(); if (cue >= 0) audio_port_play(cue, AUDIO_PITCH_ONE); }
+        {   /* 每帧把本轮累计的沙币奖励取出来：回填给 toast，同时推给 EVT。
+               先取再回填，板端 toast 的累计/过期语义不变。 */
+            int award = progression_sd_take_award();
+            if (award > 0) {
+                progression_sd_toast(award);
+                ble_bridge_event_sd(award);
+            }
+        }
         { static bool loop_on;                     /* the bubble loop rides the setup's placement page */
           bool loop = setup_active() && !setup_is_birth() && setup_page() == SETUP_PG_BUBBLES;
           if (loop != loop_on) { if (loop) audio_port_play(SND_BUBBLES_LOOP, AUDIO_PITCH_ONE); else audio_port_stop(SND_BUBBLES_LOOP); loop_on = loop; } }
@@ -2592,6 +2626,11 @@ static void tank_task(void *arg) {
 #ifdef TANK_P4
             page = page || touch_port_collection();   /* (the big screens' VISITORS covers the glass and keeps its own frame: no tank drawn under it - it ran at 7 fps over one) */
 #endif
+            /* Task 5 (CONFIG_POCKET_TANK_COMPANION_UI): the App owns every page; the panel
+             * draws the tank only. The setup/shop/settings state machines still tick and
+             * save below - only their render calls are skipped, never their updates. */
+            const bool ui_companion = companion_ui_enabled();
+            if (ui_companion) page = false;
             /* LOADING (0.3.9.3, Strato: "i rather add a loading spinner if its some kind of first load churn"): a tank's
                grass loop is first baked behind render_loading, two moments a frame at full speed, instead of under a
                stuttering tank - after a SWAP IN or a power-on. Once per boot; 15 s at most */
@@ -2693,7 +2732,10 @@ static void tank_task(void *arg) {
 #else
 #define P4_PAGE(ok, draw) do { draw; } while (0)
 #endif
-            if (touch_port_shelf()) {             /* MY TANKS (the tank switcher) */
+            if (ui_companion) {
+                /* companion: no board page draws on the panel; the "+N" dollars toast rides the live tank */
+                render_sd_toast(&tank, fb[cur], TANK_W);
+            } else if (touch_port_shelf()) {             /* MY TANKS (the tank switcher) */
                 shelf_render(fb[cur]);
                 sel = -1;
             } else if (adv_up()) {                /* the ADVANCED page (0.3.9.2) */
@@ -2708,10 +2750,10 @@ static void tank_task(void *arg) {
             } else if (setup_is_about()) {        /* MORE's pages (0.4.2): the keeper page halved, held, the panel over it */
                 render_keeper_about(&tank, fb[cur], TANK_W, tank.clock);
                 sel = -1;
-            } else if (touch_port_milestones()) {       /* milestones page: covers the tank until a tap */
+            } else if (touch_port_milestones() && companion_ui_should_draw_page(PT_PAGE_MILESTONES)) {       /* milestones page: covers the tank until a tap */
                 render_milestones(&tank, fb[cur], TANK_W);   /* (the big screens: the wide keeper page keeps its own frame - render_big.c THE WIDE PAGE KEPT - and says its moving boxes) */
                 sel = -1;
-            } else if (touch_port_settings()) {  /* settings page: brightness + volume */
+            } else if (touch_port_settings() && companion_ui_should_draw_page(PT_PAGE_SETTINGS)) {  /* settings page: brightness + volume */
                 { static int64_t gfx_t0; static bool gfx_quit;   /* (the log's ONE MOMENT: how long the page said it, for the bench) */
                   if (!render_gfx_busy()) gfx_t0 = 0, gfx_quit = false;
                   else { if (!gfx_t0) gfx_t0 = esp_timer_get_time();
@@ -2733,7 +2775,7 @@ static void tank_task(void *arg) {
                 P4_PAGE(true, render_updates_page(fb[cur], TANK_W));
 #endif
                 sel = -1;
-            } else if (touch_port_shop()) {      /* the shop: sand dollars and what they buy */
+            } else if (touch_port_shop() && companion_ui_should_draw_page(PT_PAGE_SHOP)) {      /* the shop: sand dollars and what they buy */
 #ifdef TANK_P4
                 render_shop(&tank, fb[cur], TANK_W);         /* (the big screens: the wide UPGRADES page keeps its own frame, as the keeper page - render_big.c) */
 #else
@@ -2745,7 +2787,7 @@ static void tank_task(void *arg) {
                 sel = -1;
             } else render_sd_toast(&tank, fb[cur], TANK_W);   /* the live tank: "+N" as dollars are earned */
             if (page && USE_RESTORE) render_touch_all();   /* a whole page: the whole scene comes back under it */
-            if (sel >= 0) render_stats_card(&tank, sel, fb[cur], TANK_W);   /* tapped fish: stats card (+ the pill) */
+            if (sel >= 0 && companion_ui_should_draw_page(PT_PAGE_CARD)) render_stats_card(&tank, sel, fb[cur], TANK_W);   /* tapped fish: stats card (+ the pill) */
             {   /* the battery pill: with a card, while low, and a few seconds after the cable goes in;
                    the battery page (a tap on the pill) over the live tank in its place */
                 bool pages = touch_port_milestones() || touch_port_settings() || touch_port_updates() || touch_port_shop() || touch_port_collection() || touch_port_shelf() || setup_active() || touch_port_confirm_up() || adv_up();
@@ -2756,7 +2798,7 @@ static void tank_task(void *arg) {
                     battery_info(&s_bh, clock_port_now_unix(), (int)(s_bat_frac * 100 + 0.5f), s_bat_mv, s_bat_state, &bi);
                     render_battery_info(fb[cur], TANK_W, &bi, tank.clock);
                 } else if (pill) render_battery(fb[cur], TANK_W, s_bat_frac, s_bat_state, tank.clock);
-                if (!pages && !bpage) { render_tool_chip(&tank, sel, fb[cur], TANK_W); render_breed_card(&tank, fb[cur], TANK_W); }   /* a tool in hand: the chip (2026-10-01); SELECTIVE BREEDING's card (0.4.2) */
+                if (!pages && !bpage) { if (companion_ui_should_draw_page(PT_PAGE_TOOL_CHIP)) render_tool_chip(&tank, sel, fb[cur], TANK_W); if (companion_ui_should_draw_page(PT_PAGE_CARD)) render_breed_card(&tank, fb[cur], TANK_W); }   /* a tool in hand: the chip (2026-10-01); SELECTIVE BREEDING's card (0.4.2) */
                 if (!pages && !bpage) link_dev_draw(fb[cur], TANK_W, tank.clock);      /* link mode's page, the DRIFTED notice (0.4) */
                 touch_port_set_pill(pill);
             }
@@ -2767,15 +2809,16 @@ static void tank_task(void *arg) {
                 if (nt) render_notice(&tank, fb[cur], TANK_W, nt->kind, nt->fish, nt->bit, 1.0f - nt->age / NOTICE_UP_S);
             }
             if (!touch_port_milestones() && !touch_port_settings() && !touch_port_updates() && !touch_port_shop() && !touch_port_collection()
-                && !touch_port_battery() && !touch_port_shelf() && !adv_up() && !setup_active())   /* over the live tank (0.4): the GIVE modal (the keeper
-                                                                                                 page draws its own) */
+                && !touch_port_battery() && !touch_port_shelf() && !adv_up() && !setup_active()
+                && companion_ui_should_draw_page(PT_PAGE_GIVE_MODAL))   /* over the live tank (0.4): the GIVE modal (the keeper
+                                                                          page draws its own) */
                 render_give_modal(&tank, fb[cur], TANK_W);
             render_gift(&tank, fb[cur], TANK_W);     /* a gift offered to us: over ANY page (the keeper page drew it as part of itself), waiting
                                                         under the tank's own setup (render_gift_allow, the frame's top; 11-02 sweep) */
             { int gc = render_gift_take_cue(); if (gc >= 0) audio_port_play(gc, AUDIO_PITCH_ONE); }   /* its cue as it is first seen */
             if (touch_port_lock_hint() && !touch_port_shelf() && !setup_evo_black())   /* a touch on the locked glass: the way back (the reveal: under it, as ever) */
                 render_touch_lock_hint(fb[cur], TANK_W);
-            if (setup_active() && !setup_is_about() && !setup_lab_black() && !setup_evo_black())   /* first-run setup: over the tank, under the prompt (MORE's and the lab's: drawn above) */
+            if (setup_active() && !setup_is_about() && !setup_lab_black() && !setup_evo_black() && companion_ui_should_draw_page(PT_PAGE_SETUP))   /* first-run setup: over the tank, under the prompt (MORE's and the lab's: drawn above) */
                 render_setup(&tank, fb[cur], TANK_W, tank.clock);
             if (touch_port_confirm_up())         /* reset prompt: over everything, fish still swim (0.4.2: the page of it that is up) */
                 render_reset_prompt(fb[cur], TANK_W, touch_port_confirm_frac());
@@ -3265,6 +3308,21 @@ void app_main(void) {
     else if (provision_mode_wanted()) provision_mode_run(fb[0]);   /* just installed, no network yet: the page's Wi-Fi step, the glass dark */
 #endif
     s_rtc = rtc_port_init(board_i2c_bus());   /* wall clock for the ravenous rule (before the clockless night's sync) */
+    {   /* BLE RAM gate: report internal free + largest block just before the
+           controller comes up, to tell "total too small" from "fragmented". */
+        const size_t free_in = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        const size_t big_in = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        ESP_LOGI(TAG, "pre-ble: internal free %u KB, largest block %u KB",
+                 (unsigned)(free_in / 1024), (unsigned)(big_in / 1024));
+    }
+    ble_bridge_start();               /* the companion app: BLE console + 1 Hz stat (ble_bridge.h; Wi-Fi stays off).
+                                       BLE first: take the big contiguous internal block before Wi-Fi preinit. */
+#ifdef CONFIG_POCKET_TANK_WIFI
+    net_port_radio_preinit();   /* the driver's static buffers need a contiguous block: take it before the tank */
+    ESP_LOGI(TAG, "post-preinit: internal free %u KB, largest block %u KB",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
+#endif
     net_clock_boot(fb[0]);            /* no RTC chip, a stopped one, or a chip not yet on real time, with a saved network: the time from the internet, before the advisor takes the heap */
     battery_port_key_clear();         /* a PWR press on the TIME CHECK page (up to 30 s, nothing polls the key) is not a sleep press once the tank is up (0.4 rc) */
     /* the advisor's hot buffers (~70 KB of internal SRAM, advisor_llm_esp.c)
@@ -3356,6 +3414,10 @@ void app_main(void) {
         }
     }
     tank_init(&tank, (uint32_t)esp_timer_get_time() ^ 0xC0FFEEu);
+#ifdef CONFIG_POCKET_TANK_WIFI
+    net_brain_init();
+    if (CONFIG_POCKET_TANK_BRAIN_AUTOJOIN) net_brain_boot_join();
+#endif
     tank_entropy = esp_random;                /* fish and tank IDs (the tank link, 0.4): the hardware RNG */
     progression_cap_hook = cap_breach;        /* THE CAP's guard: a tank past POP_CAP says so once in the log */
     tank_link_swim_hook = swim_breach;        /* ... and THE SWIM LIMIT's: more than 2 visitors or 7 swimming (0.4.1) */

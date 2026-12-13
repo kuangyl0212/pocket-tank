@@ -78,6 +78,12 @@
 
 static const char *TAG = "net";
 #define WIFI_NVS_NS   "wifi"
+/* Network worker: pinned to core 1. The create floor is the 12 KB stack plus a
+ * 1 KB internal margin; below it the join/refuse is logged up front instead of
+ * failing inside xTaskCreate. Separate from the inference RAM gate in
+ * common/wifi_console.c (24 KB post-join headroom for Task 14). */
+#define NET_WORKER_STACK       12288
+#define NET_WORKER_MIN_FREE    (13 * 1024)
 /* the release channel: latest-<board>.json, the board this tank IS (0.3.9.3,
  * update_target_board: another board's version installed here fetches this
  * board's own) */
@@ -278,7 +284,7 @@ int net_port_crew(void) { return 0; }
 #endif
 
 /* ---- the radio ---- */
-enum { OP_NONE, OP_SCAN, OP_CONNECT, OP_CHECK, OP_INSTALL };
+enum { OP_NONE, OP_SCAN, OP_CONNECT, OP_CHECK, OP_INSTALL, OP_CLOCK, OP_OFF };
 static volatile int  s_op, s_state, s_err, s_percent;
 static volatile bool s_abort;
 static TaskHandle_t  s_task;
@@ -287,14 +293,19 @@ static EventGroupHandle_t s_ev;
 #define EV_DISCONNECTED (1 << 1)
 #if !NET_HOSTED
 static esp_netif_t  *s_netif;                              /* (hosted: radio_hosted.c keeps it) */
+static bool          s_preinit, s_handlers;                /* driver inited at boot; event handlers registered once */
 #endif
 static bool          s_up, s_connected;
+static int64_t       s_sync_u, s_sync_at;            /* the post-join NTP result, waiting for the next poll to take */
+static volatile bool s_sync_pending, s_sync_busy;
+static volatile int  s_off_state = NET_IDLE;        /* the async console off job: NET_BUSY / DONE / FAILED */
 #if NET_HOSTED
 static home_net_sta_t s_hn;                                 /* (common/home_net.h) the station's off, fail closed */
 static int           s_refuse = NET_ERR_RADIO;              /* why radio_up said no (the page's message) */
 #endif
 static int           s_disc_reason;
 static char          s_ssid[NET_SSID_MAX + 1], s_pass[NET_PASS_MAX + 1];
+static char          s_ip[16];
 static net_ap_t      s_aps[NET_SCAN_MAX]; static int s_n_aps;
 static wifi_names_t  s_saw;                                 /* the saved networks the last scan heard, of ALL it heard - BY NAME (wifi_nets.h: the list reorders) */
 static uint8_t       s_saw_chan[WIFI_NETS_MAX];             /* ... and the channel each answered on (the first of its records), beside its name */
@@ -312,12 +323,38 @@ static esp_https_ota_handle_t s_ota;
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = data;
-        s_disc_reason = d->reason; s_connected = false;
+        s_disc_reason = d->reason; s_connected = false; s_sync_pending = false;
         xEventGroupSetBits(s_ev, EV_DISCONNECTED);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *e = data;
+        snprintf(s_ip, sizeof s_ip, IPSTR, IP2STR(&e->ip_info.ip));
         s_connected = true;
         xEventGroupSetBits(s_ev, EV_GOT_IP);
     }
+}
+/* Task 4: init the driver as early as possible (before BLE/tank eat the internal RAM), but do not
+   start it. No event handlers here: s_ev is created in begin() and may still be NULL; they are
+   registered once by radio_up() on the first start. Idempotent. */
+bool net_port_radio_preinit(void) {
+#if NET_HOSTED
+    return true;                                            /* the C6 boots its own Wi-Fi (radio_hosted.c) */
+#else
+    if (s_preinit) return true;
+    ESP_LOGI(TAG, "radio preinit: internal heap %u KB free before", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    if (esp_netif_init() != ESP_OK) { ESP_LOGE(TAG, "radio preinit: esp_netif_init failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    esp_err_t le = esp_event_loop_create_default();   /* INVALID_STATE: the loop already exists from an earlier partial preinit */
+    if (le != ESP_OK && le != ESP_ERR_INVALID_STATE) { ESP_LOGE(TAG, "radio preinit: event loop failed (%d), internal heap %u KB", (int)le, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    if (!s_netif) s_netif = esp_netif_create_default_wifi_sta();
+    if (!s_netif) { ESP_LOGE(TAG, "radio preinit: no station netif, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&cfg) != ESP_OK) { ESP_LOGE(TAG, "radio preinit: esp_wifi_init failed, internal heap %u KB", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024); return false; }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    s_preinit = true;
+    ESP_LOGI(TAG, "radio preinit: internal heap %u KB free after", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    return true;
+#endif
 }
 static bool radio_up(void) {
     if (s_up) return true;
@@ -348,16 +385,15 @@ static bool radio_up(void) {
     return true;
 #else
     ESP_LOGI(TAG, "radio up: internal heap %u KB, psram %u KB free before", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024);
-    if (esp_netif_init() != ESP_OK) return false;
-    if (esp_event_loop_create_default() != ESP_OK) return false;
-    s_netif = esp_netif_create_default_wifi_sta();
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&cfg) != ESP_OK) return false;
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    if (!s_preinit && !net_port_radio_preinit()) return false;   /* offline fallback: the boot did not preinit */
+    if (!s_handlers) {
+        if (esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL) != ESP_OK) return false;
+        if (esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL) != ESP_OK) {
+            esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);   /* roll back the first: keep the set atomic */
+            return false;
+        }
+        s_handlers = true;
+    }
     if (esp_wifi_start() != ESP_OK) return false;
     s_up = true;
     ESP_LOGI(TAG, "radio up: internal heap %u KB free after", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
@@ -447,6 +483,10 @@ static void sta_config(int chan) {                           /* chan 0: sweep ev
     wc.sta.channel = chan;                                       /* fast scan from there: the first answer on it is taken (a mesh's nearest node), */
     wc.sta.scan_method = chan ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;   /* and a router that moved is still found further on */
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    /* Wake for every beacon: the driver default is 3, which on a 102.4 ms
+     * beacon interval is a ~307 ms sleep per cycle. li=1 keeps the MIN_MODEM
+     * wake period to ~100 ms; PS type is not touched at runtime (see commit). */
+    wc.sta.listen_interval = 1;
     esp_wifi_set_config(WIFI_IF_STA, &wc);
 }
 /* boot: the morning time check (net_time_sync). A router not seen is tried
@@ -926,12 +966,67 @@ static void off_finish(void) {
     home_net_finished(&s_hn); s_up = false; s_connected = false;
 }
 #endif
+/* Post-join NTP look, on the net worker (R23: never the tank/director task).
+ * Reuses the existing ntp_ask client; no second join, no teardown, one attempt.
+ * The result waits in s_sync_pending for net_port_clock_sync_take on a later poll. */
+static void do_clock(void) {
+    s_sync_busy = true; s_sync_pending = false;
+    if (s_connected) {
+        static const char *HOSTS[] = { "pool.ntp.org", "time.google.com", "time.cloudflare.com" };
+        int64_t u = 0;
+        for (size_t i = 0; i < sizeof HOSTS / sizeof *HOSTS; i++) {
+            if (ntp_ask(HOSTS[i], &u)) {
+                s_sync_u = u; s_sync_at = esp_timer_get_time(); s_sync_pending = true;
+                ESP_LOGI(TAG, "clock: post-join NTP got %lld from %s", (long long)u, HOSTS[i]);
+                break;
+            }
+        }
+    }
+    s_sync_busy = false;
+}
+/* The driver teardown shared by the synchronous net_port_off() (update mode, the
+ * boot time check) and the worker's do_off(). No waiting here: the caller bound
+ * any in-flight op before this ran. */
+static void off_teardown_driver(void) {
+#if !NET_HOSTED
+    /* Task 4: stop only - the driver, netif, event loop and handlers stay up for the next scan/join,
+       which restarts with esp_wifi_start(). Deinit/destroy/delete would hand the fragmented heap back
+       and the next join could not re-init; stop failure is ignored (it may never have started). */
+    if (s_up) {
+        esp_wifi_disconnect();
+        esp_wifi_stop();
+        s_up = false; s_connected = false;
+        ESP_LOGI(TAG, "radio off (driver kept for the next join): internal heap %u KB free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+    }
+#endif
+    s_op = OP_NONE; s_state = NET_IDLE; s_ip[0] = 0;
+}
+/* The async console off, on the net worker (fix round 2): the tank/director task
+ * never waits here. A bounded poll lets an in-flight op settle; if the radio
+ * still will not come down the job ends NET_FAILED instead of hanging, and the
+ * console stays accepting. Non-hosted: the worker frees its own stack when the
+ * teardown lands; the next scan/join/clock recreates it. */
+static void do_off(void) {
+#if NET_HOSTED
+    off_finish();
+    s_off_state = NET_DONE;
+#else
+    for (int i = 0; i < 100 && s_state == NET_BUSY; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    if (s_state == NET_BUSY) { s_err = NET_ERR_ABORTED; s_off_state = NET_FAILED; return; }
+    off_teardown_driver();
+    s_off_state = NET_DONE;
+    s_task = NULL;
+    vTaskDelete(NULL);
+#endif
+}
 static void worker(void *arg) {
     (void)arg;
     for (;;) {
         uint32_t op = 0;
         xTaskNotifyWait(0, 0xffffffff, &op, portMAX_DELAY);
         if (op == OP_NONE) continue;
+        if (op == OP_CLOCK) { do_clock(); continue; }   /* already on the link: the sync must not gate on (or fail) the connect state */
+        if (op == OP_OFF)   { do_off(); continue; }      /* the console off: teardown on this worker, never the tank task */
 #if NET_HOSTED
         if (!radio_up()) { s_err = s_refuse; s_state = NET_FAILED; }
         else switch (op) {
@@ -961,10 +1056,24 @@ static void begin(int op) {
     s_hn.wbusy = true;                                       /* (before the worker can run: an off from here on waits for it) */
 #endif
 #if NET_HOSTED
-    if (!s_task && xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1) != pdPASS) {   /* (the review's 4: net_port_off deletes it) */
+    if (!s_task && xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1) != pdPASS) {   /* (the review's 4: net_port_off deletes it) */
         s_task = NULL; s_hn.wbusy = false; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED; ESP_LOGE(TAG, "radio: no room for the network's task"); return; }
 #else
-    if (!s_task) xTaskCreatePinnedToCore(worker, "net", 12288, NULL, 5, &s_task, 1);
+    if (!s_task) {
+        int free_int = (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        if (free_int < NET_WORKER_MIN_FREE) {
+            s_task = NULL; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED;
+            ESP_LOGE(TAG, "radio: no room for the net worker (%d KB free < %d KB floor)",
+                     free_int / 1024, NET_WORKER_MIN_FREE / 1024);
+            return;
+        }
+        if (xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1) != pdPASS) {
+            s_task = NULL; s_op = op; s_err = NET_ERR_RADIO; s_state = NET_FAILED;
+            ESP_LOGE(TAG, "radio: no room for the net worker (%u KB free)",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
+            return;
+        }
+    }
 #endif
     s_op = op; s_state = NET_BUSY; s_err = NET_ERR_NONE; s_abort = false;
     xTaskNotify(s_task, (uint32_t)op, eSetValueWithOverwrite);
@@ -988,8 +1097,45 @@ void net_port_abort(void) { s_abort = true; if (s_op == OP_CONNECT && s_hn.up) e
 void net_port_abort(void) { s_abort = true; if (s_op == OP_CONNECT) esp_wifi_disconnect(); }
 #endif
 int  net_port_fail_reason(void) { return s_err; }
+bool net_port_has_radio(void) { return true; }
+bool net_port_ip(char *out, size_t cap) {
+    if (s_connected && s_ip[0]) { snprintf(out, cap, "%s", s_ip); return true; }
+    if (out) out[0] = 0;
+    return false;
+}
+int  net_port_internal_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
+int  net_port_psram_free(void) { return (int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM); }
+/* R23: kick the post-join NTP look onto the net worker and return at once; the
+ * tank/director task never waits on it. take() picks up the finished result on a
+ * later poll. One attempt per join; a slow/no-answer NTP just leaves no result. */
+void net_port_clock_sync_start(void) {
+    if (!s_connected || s_sync_busy || s_sync_pending) return;
+    if (!s_task) xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1);
+    if (s_task) xTaskNotify(s_task, OP_CLOCK, eSetValueWithOverwrite);
+}
+bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) {
+    if (!s_sync_pending) return false;
+    s_sync_pending = false;
+    if (unix_out) *unix_out = s_sync_u;
+    if (at_us)    *at_us = s_sync_at;
+    return true;
+}
+/* Fix round 2: kick the console off onto the net worker and return at once; the
+ * tank/director task never waits on teardown. off_state() reports the job's end
+ * on a later poll. One off at a time; a second start while BUSY is ignored (the
+ * console refuses it first). */
+void net_port_off_start(void) {
+    if (s_off_state == NET_BUSY) return;
+    s_abort = true; s_sync_pending = false; s_sync_busy = false;
+    s_off_state = NET_BUSY;
+    if (!s_task) xTaskCreatePinnedToCore(worker, "net", NET_WORKER_STACK, NULL, 5, &s_task, 1);
+    if (s_task) xTaskNotify(s_task, OP_OFF, eSetValueWithOverwrite);
+    else { s_err = NET_ERR_RADIO; s_off_state = NET_FAILED; }
+}
+int  net_port_off_state(void) { return s_off_state; }
 void net_port_off(void) {
     s_abort = true;
+    s_sync_pending = false; s_sync_busy = false;
 #if NET_HOSTED
     /* (common/home_net.h: THE STATION OFF, FAIL CLOSED) update mode's BACK TO TANK goes on into the tank without a restart,
        so the station must be off - and the C6 unable to rejoin by itself - before the link can have the radio. The
@@ -1008,16 +1154,6 @@ void net_port_off(void) {
         vTaskDelete(s_task); s_task = NULL;
     }
 #endif
-#if !NET_HOSTED
-    if (s_up) {
-        esp_wifi_disconnect(); esp_wifi_stop(); esp_wifi_deinit();
-        esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi);
-        esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi);
-        if (s_netif) { esp_netif_destroy_default_wifi(s_netif); s_netif = NULL; }
-        esp_event_loop_delete_default();
-        s_up = false; s_connected = false;
-        ESP_LOGI(TAG, "radio off: internal heap %u KB free", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
-    }
-#endif
-    s_op = OP_NONE; s_state = NET_IDLE;
+    off_teardown_driver();
+    s_off_state = NET_IDLE;
 }

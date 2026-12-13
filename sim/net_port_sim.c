@@ -141,6 +141,29 @@ static char  s_ssid[NET_SSID_MAX + 1], s_pass[NET_PASS_MAX + 1];
 static update_manifest_t s_m;
 static int   s_percent;
 static bool  s_radio;
+static bool  s_has_radio = true;                 /* build-level capability: the test can model the no-radio stub build */
+void net_port_sim_set_radio(bool on) { s_has_radio = on; }
+static int  s_internal_override = -1;            /* >=0: the next internal_free reports this instead of the 64 KB host baseline */
+void net_port_sim_set_internal_free(int bytes) { s_internal_override = bytes; }
+static int  s_clock_sync_calls;                  /* count the post-join sync starts (one per join in the console) */
+static int  s_clock_sync_taken;                   /* how many finished results take() picked up */
+static bool s_clock_sync_ok = true;             /* a selftest can model a sync that gets no answer */
+static int64_t s_sync_u, s_sync_at; static bool s_sync_pending;
+void net_port_sim_set_clock_sync(bool ok) { s_clock_sync_ok = ok; }
+int  net_port_sim_clock_sync_calls(void) { return s_clock_sync_calls; }
+int  net_port_sim_clock_sync_taken(void) { return s_clock_sync_taken; }
+static bool s_empty_scan;                       /* net_sim_empty_scan: a street with no AP */
+void net_sim_empty_scan(void) { s_empty_scan = true; }
+void net_sim_default_scan(void) { s_empty_scan = false; }
+/* the async off job (fix round 2): start() kicks it, the sim clock finishes it.
+ * s_off_want_fail models a radio that refuses to come down; s_off_calls proves
+ * the teardown ran exactly once. */
+static int  s_off_state = NET_IDLE;
+static bool s_off_want_fail;
+static int  s_off_calls;
+static float s_off_t;
+void net_sim_off_fail(bool fail) { s_off_want_fail = fail; }
+int  net_port_sim_off_calls(void) { return s_off_calls; }
 
 static wifi_names_t s_saw;                             /* the saved networks the last scan heard, BY NAME, fixed when the scan ends (the boards' s_saw) */
 static int s_cold;                                    /* net_sim_cold(n): the next n connects find nobody (a cold radio's first sweep misses a router) */
@@ -160,6 +183,13 @@ static const net_ap_t FAKE_APS[] = {
 #define N_FAKE ((int)(sizeof FAKE_APS / sizeof FAKE_APS[0]))
 
 void net_sim_advance(float dt) {                     /* the sim's clock */
+    if (s_off_state == NET_BUSY) {                    /* the off job runs on its own clock, off the console drain */
+        s_off_t += dt;
+        if (s_off_t >= 0.2f) {
+            if (s_off_want_fail) { s_off_state = NET_FAILED; s_err = NET_ERR_ABORTED; }
+            else { s_off_state = NET_DONE; s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; }
+        }
+    }
     if (s_state != NET_BUSY) return;
     s_t += dt;
     const char *fake = getenv("POCKET_TANK_FAKE_UPDATE");
@@ -221,6 +251,7 @@ static void begin(int op) { s_op = op; s_state = NET_BUSY; s_err = NET_ERR_NONE;
 void net_port_scan_start(void) { begin(OP_SCAN); }
 int  net_port_scan_state(void) { return s_op == OP_SCAN ? s_state : NET_IDLE; }
 int  net_port_scan_results(net_ap_t *out, int max) {
+    if (s_empty_scan) return 0;
     if (s_n_see >= 0) {
         int n = s_n_see < max ? s_n_see : max;
         for (int i = 0; i < n; i++) { memset(&out[i], 0, sizeof out[i]); snprintf(out[i].ssid, sizeof out[i].ssid, "%s", s_see[i]); out[i].rssi = -48 - 6 * i; out[i].secured = true; }
@@ -244,7 +275,29 @@ int  net_port_check_state(const update_manifest_t **m) { if (s_op != OP_CHECK) r
 void net_port_install_start(void) { s_percent = 0; begin(OP_INSTALL); }
 int  net_port_install_state(int *percent) { if (s_op != OP_INSTALL) return NET_IDLE; *percent = s_percent; return s_state; }
 void net_port_abort(void) { if (s_state == NET_BUSY) { s_state = NET_FAILED; s_err = NET_ERR_ABORTED; } }
-void net_port_off(void) { s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; }
+void net_port_off(void) { s_op = OP_NONE; s_state = NET_IDLE; s_radio = false; s_off_state = NET_IDLE; }
+void net_port_off_start(void) { s_off_calls++; s_off_t = 0; s_off_state = NET_BUSY; }
+int  net_port_off_state(void) { return s_off_state; }
 int  net_port_fail_reason(void) { return s_err; }
 bool net_sim_radio_on(void) { return s_radio; }
+
+bool net_port_has_radio(void) { return s_has_radio; }
+bool net_port_ip(char *out, size_t cap) {
+    if (s_op == OP_CONNECT && s_state == NET_DONE) { snprintf(out, cap, "192.168.1.42"); return true; }
+    if (out) out[0] = 0;
+    return false;
+}
+int  net_port_internal_free(void) { return s_internal_override >= 0 ? s_internal_override : 64 * 1024; }   /* host baseline: comfortably above the 24 KB gate */
+int  net_port_psram_free(void) { return 1024 * 1024; }
+void net_port_clock_sync_start(void) {            /* the sim has no worker: the result is ready to take immediately, but start() still does not block */
+    s_clock_sync_calls++;
+    if (s_clock_sync_ok) { s_sync_u = 1700000000LL; s_sync_at = 0; s_sync_pending = true; }
+}
+bool net_port_clock_sync_take(int64_t *unix_out, int64_t *at_us) {
+    if (!s_sync_pending) return false;
+    s_sync_pending = false; s_clock_sync_taken++;
+    if (unix_out) *unix_out = s_sync_u;
+    if (at_us)    *at_us = s_sync_at;
+    return true;
+}
 static bool joined_now(const char *ssid) { return s_op == OP_CONNECT && s_state == NET_DONE && !strcmp(s_ssid, ssid); }

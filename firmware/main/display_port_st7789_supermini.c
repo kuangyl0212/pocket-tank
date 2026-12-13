@@ -1,9 +1,11 @@
 /* display_port_st7789_supermini.c — the pocket-tank frame on an ESP32-S3
  * SuperMini's 1.54" 240x240 ST7789, over plain SPI.
  *
- * The tank renders its native 448x368 world (common/render.c is untouched);
- * this port fits it to the panel's full width and centres it, 240x197 at
- * y 21, with black bars — the geometry lives in pt_screen.c, host-tested.
+ * The tank renders its native world (common/render.c is untouched). The
+ * companion build (TANK_240SQ) runs the straight 448x448 square world, fitted
+ * at one scale both axes: the view fills the 240x240 panel, no bars. The
+ * landscape fallback (448x368) fits to full width, centred, 240x197 at y 21
+ * with black bars. The geometry lives in pt_screen.c, host-tested.
  * Every frame is box-downsampled into 24-row stripes and sent by the SPI
  * DMA; the panel is square, so no rotation is needed (MADCTL is exposed).
  *

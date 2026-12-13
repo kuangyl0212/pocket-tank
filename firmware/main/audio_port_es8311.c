@@ -54,6 +54,7 @@ static TaskHandle_t       s_task;
 static bool s_ok, s_up;
 static volatile bool s_sleep_req, s_warm_req;
 static int64_t s_quiet_since;
+static audio_port_cue_cb_t s_cue_cb;
 static int s_volume = 100;                   /* percent (0.4: the settings slider), 0 = off */
 static int s_saved_volume = 100;             /* ... as last read from or written to NVS (audio_port_restore_volume) */
 static int16_t s_buf[BLOCK];
@@ -218,7 +219,9 @@ bool audio_port_init(i2c_master_bus_handle_t bus) {
     return true;
 }
 
+void audio_port_set_cue_cb(audio_port_cue_cb_t cb) { s_cue_cb = cb; }
 void audio_port_play(int cue, int pitch_q8) {
+    if (s_cue_cb) s_cue_cb(cue, pitch_q8, true);   /* 必须在 s_ok 判定之前：codec 不可用也镜像 */
     if (!s_ok) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     bool started = audio_play(cue, pitch_q8, now_ms());
@@ -233,6 +236,7 @@ void audio_port_prewarm(void) {
     s_warm_req = true; xTaskNotifyGive(s_task);
 }
 void audio_port_stop(int cue) {
+    if (s_cue_cb) s_cue_cb(cue, 0, false);
     if (!s_ok) return;
     xSemaphoreTake(s_mx, portMAX_DELAY); audio_stop(cue); xSemaphoreGive(s_mx);
 }

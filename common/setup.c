@@ -235,6 +235,9 @@ void setup_begin_crit_rename(tank_t *t, int k) {
     stage(t);
 }
 bool setup_is_rename(void) { return s_active && s_rename; }
+/* THE MIRROR (Task E1): the BLE slow snapshot reads these - see setup.h. */
+bool setup_mirror_active(void) { return s_active; }
+int  setup_mirror_page(void) { return s_active ? s_page : -1; }
 void setup_begin_about(tank_t *t, int fish) {
     if (fish < 0 || fish >= t->n_fish || s_active) return;
     s_sdg = 0; s_evo = false; s_evo_loop = false; s_evo_live = false; s_step_at = -1e9; s_active = true; s_lab = false; s_birth = false; s_place = false; s_rename = false; s_about = true; s_fish = fish; s_page = SETUP_PG_ABOUT; s_slot = 0; s_down = false;
@@ -1097,6 +1100,51 @@ void setup_activate(tank_t *t, int id) {
     if (s_active && !lab_in(t)) return;
     setup_activate_in(t, id);
     lab_out(t);
+}
+/* the phone's mirror drives the flow (0.5): a swatch pick as a tap on it (BODY / FINS /
+   COLORS share the swatch row), and a whole name typed at once (the wheel's letters, but
+   from a keyboard). Both answer only on the page they belong to */
+bool setup_pick(tank_t *t, int k) {
+    if (!s_active || !page_is_look() || k < 0 || k >= LOOK_N) return false;
+    s_tap_press = true; setup_activate_in(t, SETUP_HIT_BODY0 + k); s_tap_press = false;
+    return true;
+}
+bool setup_type_text(tank_t *t, const char *s) {
+    if (!s_active || !page_is_name() || !s || !*s) return false;
+    char *nm = page_name(t); int n = 0;
+    /* R19: a name typed on the phone may be Chinese. FISH_NAME_MAX stays 7 bytes
+     * (the 7600-byte tank_t layout is pinned): UTF-8 bytes are copied verbatim,
+     * whole codepoints only - stop before a character that would overflow, never
+     * split one. ASCII keeps the old letters-only, lowercase rule (the roster,
+     * director and trained-name tables are lowercase ASCII). */
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p && n < FISH_NAME_MAX) {
+        const unsigned char c = *p;
+        int len;
+        if (c < 0x80) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        else len = 0;   /* a stray continuation byte / invalid lead: skip it */
+        if (len == 0) { p++; continue; }
+        bool whole = true;
+        for (int k = 1; k < len; k++)
+            if ((p[k] & 0xC0) != 0x80) { whole = false; break; }
+        if (!whole) { p++; continue; }
+        if (n + len > FISH_NAME_MAX) break;   /* the next codepoint would not fit: leave it whole */
+        if (len == 1) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) { p++; continue; }
+            nm[n++] = (char)(c | 0x20);
+            p++;
+        } else {
+            memcpy(nm + n, p, (size_t)len);
+            n += len;
+            p += len;
+        }
+    }
+    if (!n) return false;
+    nm[n] = 0; s_typed = true;
+    return true;
 }
 static void setup_activate_in(tank_t *t, int id) {
     if (!s_active || !id) return;

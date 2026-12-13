@@ -4,10 +4,17 @@
  * `help` for the list. The tank owns nothing new: the console only sets
  * state the tank already has and the advisor still decides what fish do. */
 #pragma once
+#include <stdint.h>
 #include "tank.h"
+/* serial console accumulator: longest legal command is the brain provisioning
+ * line (`brain token ` 12 + 64 hex + 1 space + 32-char name = 109 content bytes)
+ * plus NUL; the buffer holds that with slack. Kept here so the host gate can
+ * assert the longest brain line never overflows it. */
+#define DIRECTOR_LINE_CAP 160
 void director_init(void);
 void director_early(void);       /* the top of app_main: the console + Improv answered through the boot (the installer page's 1.5 s) */
 void director_poll(tank_t *t);   /* once per frame, from the tank task; t = NULL in update mode (wifi / ota commands only) */
+void director_command(tank_t *t, char *line);   /* the BLE bridge's entry: one console line, the exact path serial takes. TANK TASK ONLY — the task that calls director_poll (run() is not reentrant). `line` is mutated in place */
 /* Improv with the radio: provisioning mode right after an install (update_mode.c provision_mode_run) */
 void device_provision_request(void);   /* main.c: save, restart into provisioning mode (the page asked a running tank for the networks) */
 void director_provision_begin(void);
@@ -23,6 +30,7 @@ void device_fake_battery(int pct, int state);   /* main.c: the gauge reads pct% 
 void device_battery_log(void);          /* main.c: the battery page's numbers and the learned rates, to the log */
 int  device_sleep_cfg(int mask);       /* main.c: what the round board's deep sleep turns off (1 touch chip, 2 panel deep standby, 4 IMU clock, 8 QSPI lines held low); mask < 0 reads it; kept in NVS */
 void device_clock_log(void);           /* main.c: the clock - RTC chip or the internet's time (the clockless night), and what tonight will be */
+void device_clock_sync_join(int64_t unix, int64_t at_us);  /* main.c: apply a post-join NTP result through the boot clock rebase */
 void device_poweroff(void);            /* main.c: save + PMIC cut now */
 void device_update_check(void);        /* main.c: as CHECK FOR UPDATES - save, restart into update mode (docs/OTA.md) */
 const uint16_t *device_last_frame(void);   /* main.c: the frame rendered last, for `shot` */

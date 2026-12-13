@@ -6,6 +6,17 @@ menu "pocket-tank"
             The 4 MB / 2 MB board: the tank's 448x368 frame fitted to the
             square glass (pt_screen.c), no model partition. Build with
             SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini".
+    config POCKET_TANK_COMPANION_UI
+        bool "Companion UI: the board panel shows the tank only"
+        default y if POCKET_TANK_DISPLAY_ST7789_SUPERMINI
+        default n
+        help
+            On, the companion App owns every page - the setup wizard, the shop,
+            settings, the fish card and the keeper page are Compose pixel UI on
+            the phone; the board's own panel draws only the live tank. The
+            setup/shop/settings state machines still run and still save: only
+            their board-side drawing is skipped. Off, the board keeps drawing
+            its own pages as before.
     config POCKET_TANK_DISPLAY_SH8601
         bool "Drive the Waveshare 1.8in AMOLED (SH8601 / CO5300 over QSPI)"
         default n
@@ -92,6 +103,36 @@ menu "pocket-tank"
             The P4's radio is a C6 over esp-hosted, not the esp_wifi driver:
             until that path is in, its image carries no Wi-Fi (no update
             page, no tank link, no internet time). Every port still answers.
+    config POCKET_TANK_WIFI
+        bool "Wi-Fi on the ESP32-S3's own radio (on demand; not the hosted P4 radio)"
+        default n
+        depends on !POCKET_TANK_P4
+        help
+            Compiles net_port_esp.c and the saved-network store for the SuperMini
+            companion board. The station comes up only behind the `wifi scan` /
+            `wifi join` console verbs - never at boot; `wifi off` tears it back
+            down to reclaim RAM. Off: net_port_stub.c answers every network ask
+            NET_ERR_RADIO, and every `wifi` verb answers WIFI|fail|no-radio.
+    config POCKET_TANK_REMOTE
+        bool "TCP companion transport (Wi-Fi direct link)"
+        default y if POCKET_TANK_WIFI
+        depends on POCKET_TANK_WIFI
+        help
+            The companion App's Wi-Fi direct link: one authenticated TCP client
+            on the station IP (port POCKET_TANK_REMOTE_PORT), 6 Hz snapshots and
+            the shared command/reply stream. BLE stays up as the fallback.
+    config POCKET_TANK_REMOTE_PORT
+        int "TCP port for the companion link"
+        default 8266
+        depends on POCKET_TANK_REMOTE
+    config POCKET_TANK_BRAIN_URL
+        string "Cloud brain URL (POST /decide)"
+        default "http://161.33.9.119:8080/decide"
+        depends on POCKET_TANK_WIFI
+    config POCKET_TANK_BRAIN_AUTOJOIN
+        bool "Join a saved Wi-Fi at boot so the cloud brain can drive"
+        default y
+        depends on POCKET_TANK_WIFI
     config POCKET_TANK_RADIO_HOSTED
         bool "The P4's radio: the C6 beside it through esp_hosted, the tank link through our relay"
         default n
@@ -116,6 +157,14 @@ menu "pocket-tank"
         default n
         help
             Enable for the real board (docs/AUDIO.md). Off = stub audio port: cues compile, nothing plays.
+    config POCKET_TANK_COMPANION_SOUND
+        bool "Companion sound: mirror cues to the App"
+        default y if POCKET_TANK_COMPANION_UI && !POCKET_TANK_AUDIO_ES8311
+        default n
+        help
+            Every cue the board decides to play is also sent to the App as a
+            one-line `snd` EVT event; the App plays the same cue from its own
+            bundled WAV. Silence when the board owns a speaker.
     config POCKET_TANK_NO_PIE
         bool "Disable the PIE SIMD inference kernel (scalar dot products)"
         default n

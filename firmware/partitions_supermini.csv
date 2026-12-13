@@ -1,7 +1,8 @@
-# ESP32-S3 SuperMini, 4 MB flash: two app slots do not fit with a 1.5 MB app
-# wiped to 8 MB. factory only; the 7.56 MB model has no partition (rules advisor).
+# ESP32-S3 SuperMini, 4 MB flash: factory grown to 2.69 MB for NimBLE (the
+# BLE console bridge, Task A2); the 7.56 MB model has no partition (rules advisor).
+# NVS (the tank save) stays at 0x9000 — flashing app+table does not erase it.
 # Name,     Type, SubType, Offset,   Size
 nvs,        data, nvs,     0x9000,   0x6000
 phy_init,   data, phy,     0xF000,   0x1000
-factory,    app,  factory, 0x10000,  0x1C0000
-storage,    data, spiffs,  0x1D0000, 0x220000
+factory,    app,  factory, 0x10000,  0x2B0000
+storage,    data, spiffs,  0x2C0000, 0x130000

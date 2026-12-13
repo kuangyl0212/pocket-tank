@@ -1,15 +1,16 @@
 /* pt_screen.h — the 240x240 ST7789 port's geometry, pure and host-testable.
  *
- * The tank still renders its native 448 x 368 world (common/render.c is
- * untouched); this port presents it on a 240 x 240 panel, fitted to the
- * panel's full width and centred vertically:
+ * The tank renders its native world (common/render.c is untouched); this port
+ * presents it on a 240 x 240 panel, fitted to the panel's full width.
  *
- *     scale  240 / 448 = 0.5357...
- *     view   240 x 197, at y 21 (22 rows below: the letterbox bars)
+ *   TANK_240SQ (the SuperMini companion build): the straight 448 x 448 square
+ *   world — same scale both axes, 240 / 448 = 0.5357..., the view fills the
+ *   whole panel (240 x 240, y 0), no letterbox bars.
+ *   otherwise: the 448 x 368 landscape world, fitted to the full width and
+ *   centred vertically — view 240 x 197 at y 21 (22 rows below: the bars).
  *
- * Same shape as the 240 x 280 port's (one scale, bars or not, a 2x2 box
- * filter), but the source spans are computed exactly so every world column
- * and row is used once: no gaps, no doubled lines.
+ * One scale, bars or not, a 2x2 box filter; the source spans are computed
+ * exactly so every world column and row is used once: no gaps, no doubled lines.
  */
 #ifndef PT_SCREEN_H
 #define PT_SCREEN_H
@@ -20,7 +21,11 @@
 #define PT_PANEL_W 240
 #define PT_PANEL_H 240
 #define PT_WORLD_W 448      /* the tank's world, common/tank.h for a pocket board */
+#ifdef TANK_240SQ
+#define PT_WORLD_H 448      /* the straight square world */
+#else
 #define PT_WORLD_H 368
+#endif
 
 typedef struct { int x, y, w, h; } pt_rect_t;   /* panel px, y down */
 

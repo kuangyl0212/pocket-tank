@@ -35,6 +35,12 @@
 #define TANK_W 480
 #define TANK_H 480
 #endif
+#ifdef TANK_240SQ                /* the 1.54" 240 x 240 ST7789 (SuperMini, 2026-12-08): a STRAIGHT square - the
+                                 * rectangle's 448 world height grown to 448, no corner arcs, so the panel is the
+                                 * tank 1:1 and the pages float in 40 px of water above and below */
+#define TANK_W 448
+#define TANK_H 448
+#endif
 #ifdef TANK_P4                  /* the HOME TANK (Waveshare ESP32-P4-WIFI6-Touch-LCD-10.1, 2026-10-12): the 1280 x 800 IPS glass
                                  * px for px (Strato, on the first 2x picture: "everything feels too large ... the fish should feel
                                  * like the same fish when they move from a small tank to a larger tank"): every sprite the size it
@@ -264,6 +270,12 @@ typedef enum { VEG_KIND_GRASS, VEG_KIND_SWORD } veg_kind_t;
 #define ALGAE_CELL 20
 #define ALGAE_COLS 24
 #define ALGAE_ROWS 24
+#elif defined(TANK_240SQ)                      /* the straight 448 square: 22 x 22 cells of 20 px = 484, under the
+                                                * save's 644; 20 px at 240 px is 9.6 panel px, the 1.8's 16 px fine
+                                                * enough for the film to read */
+#define ALGAE_CELL 20
+#define ALGAE_COLS 22
+#define ALGAE_ROWS 22
 #elif defined(TANK_P4)                         /* the home tank: 32 x 20 cells of 40 px = 640, the glass exactly - the save keeps 644, so
                                                 * the cells are coarse here (6.8 mm on this glass against the 1.8's 1.3) */
 #define ALGAE_CELL 40
@@ -283,6 +295,8 @@ typedef enum { VEG_KIND_GRASS, VEG_KIND_SWORD } veg_kind_t;
 #ifdef TANK_WATCH
 #define VEG_SEG_PX 4.3f
 #elif defined(TANK_SQUARE)                     /* ... and the square's 112 px taller: 107 x 4.2 from y 464, the tip at 14 */
+#define VEG_SEG_PX 4.2f
+#elif defined(TANK_240SQ)                      /* the straight square's 448 px: 107 x 4.2 from y 448, the tip at 0 */
 #define VEG_SEG_PX 4.2f
 #elif defined(TANK_P4)                         /* the home tank is 800 tall: 107 x 7.2 from y 784, the tip at 14 - growth 1 reaches the
                                                 * surface here as on every board (the rule the gestures and the selftests hold to), tall
@@ -389,7 +403,11 @@ enum {
 typedef struct {
     char   name[FISH_NAME_MAX + 1]; /* display name: the roster preset's until the
                                      * keeper renames it (setup.c); saved per fish */
-    const char *model_name; /* one of TRAINED_NAMES: the token the v2 model sees */
+    uint32_t model_idx;     /* index into TRAINED_NAMES: the token the v2 model sees.
+                             * A 4-byte integer, never a pointer: the board is 32-bit
+                             * and the Android renderer is 64-bit, and a pointer here
+                             * shifts every float after it (the companion snapshot is
+                             * the raw tank_t). The token is read via fish_model_name. */
     int    preset;          /* roster index (colors, base size, temperament) */
     float x, y;
     float heading;          /* radians */
@@ -555,6 +573,15 @@ typedef struct {
     double   door_seen;         /* tank clock of its last visit next door (the neighbor ages like a zone) */
     double   door_refused;      /* tank clock until which a door refused it is glass for it */
 } fish_t;
+
+/* The v2 model's token for this fish. Stored as an index so the tank_t wire
+ * layout is ISA-independent (see model_idx). */
+static inline const char *fish_model_name(const fish_t *f) {
+    return TRAINED_NAMES[f->model_idx % N_TRAINED_NAMES];
+}
+static inline void fish_model_set(fish_t *f, int preset_or_slot) {
+    f->model_idx = (uint32_t)(preset_or_slot % N_TRAINED_NAMES);
+}
 enum { DOOR_NONE, DOOR_HEADING, DOOR_ASKED, DOOR_PASSING, DOOR_ENTERING };
 
 /* THE PARAGON'S PARTS (0.4.3). The numbers are saved and travel on passports: never renumber, only append
@@ -1316,6 +1343,7 @@ void  tank_moved(tank_t *t);
  * tap reads the light the press found here. A tap with no press before it (the director, a test) reads the light as it is. */
 void  tank_touch_press(tank_t *t);
 void  tank_toggle_light(tank_t *t);
+void  tank_light_manual_set(tank_t *t, bool on);  /* explicit manual on/off, taking over from the idle rule */
 void  tank_light_auto(tank_t *t);
 /* the light is off (0.4.2, Bananna's 5 am fry; the dark holds notices): t->night, and at a boot - where no tick has
  * computed it yet (tank_init leaves it false) - the keeper's double-tap state the save brought back. The one notion of
@@ -1376,6 +1404,18 @@ void  tank_quarter_to_upright(int q, float *x, float *y);
 #endif
 void  tank_touch_hold(tank_t *t, float x, float y);
 void  tank_touch_tap(tank_t *t, float x, float y);
+/* tank_touch_tap_once: one click without the burst accounting. The remote
+ * companion path (ui tap / knock) classifies gestures on the phone, so a run
+ * of these taps never adds up to a local double-tap or three-tap spook; the
+ * burst bookkeeping and the third-tap startle stay in tank_touch_tap for the
+ * local touch ports and the sim. */
+void  tank_touch_tap_once(tank_t *t, float x, float y);
+/* the explicit App light verb: MANUAL flips light_manual_off (and marks the
+ * lights-out notice); AUTO pushes the idle rule over its threshold in the
+ * direction the current light points. */
+void  tank_light_toggle(tank_t *t);
+/* the explicit App startle verb: the public wrapper over the engine's spook. */
+void  tank_startle_at(tank_t *t, float x, float y);
 /* tank_touch_drag: call EVERY FRAME while a finger is down at x,y (moving or
  * not; tank.c tracks travel). Once a stroke has moved far enough it becomes a
  * WIPE: algae cells along the path are squeegeed clean. A mostly-HORIZONTAL

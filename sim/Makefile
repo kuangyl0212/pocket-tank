@@ -77,6 +77,7 @@ APP_SRCS  += selftest_soc.c          # the audit's SOC seam harness: the octopus
 APP_SRCS  += selftest_octofw.c       # THE OCTOPUS'S PICTURE ON THE SECOND CORE against the portrait on the first (0.4.3 audit FW-1; a thread is core 1)
 APP_SRCS  += selftest_octofind.c    # THE OCTOPUS'S NEXT FIND across a load, the find ledgers of a damaged save (0.4.3 audit PE-1, PE-5)
 APP_SRCS  += selftest_octokeep.c    # THE OCTOPUS bought and kept (0.4.3, docs/octopus.md)
+APP_SRCS  += selftest_ui_state.c ../common/ui_state.c   # Task 6: the board-side state/action API for the App pages (docs/ui-protocol.md)
 APP_SRCS  += selftest_audit044.c   # the 0.4.4 audit's header-level findings, red until fixed (PW-2, PW-3, LK-2, TP-5): AUDIT044_FINDINGS=1, make audit044-findings
 APP_SRCS  += selftest_svsweep.c   # DAMAGED BYTES in the 0.4.4 save: the tree's bytes, every paragon word (0.4.4 audit r1, SV; its findings: AUDIT044_FINDINGS=1)
 APP_SRCS  += selftest_tree.c        # THE FESTIVE TREE bought, kept, saved, its lights (0.4.4, docs/festive-tree.md)
@@ -284,6 +285,7 @@ SELFTESTS += --selftest-octo-find   # THE OCTOPUS'S NEXT FIND kept across a load
 SELFTESTS += --selftest-floor-octo   # A FLOOR CRITTER IN ITS FRONT LANE stands nearer than the octopus it is drawn over: no arm under its foot (Strato 11-23, the square); its tap, off the glass
 SELFTESTS += --selftest-octo-den-move   # THE OCTOPUS's den moved, changed or shelved with it inside (0.4.3 audit SOC-2; the board's caches)
 SELFTESTS += --selftest-octo-den --selftest-octo-keep   # THE OCTOPUS (a sim prototype): in its den and beside a piece IN FRONT, judged from frames (docs/render-stack.md)
+SELFTESTS += --selftest-ui-state   # Task 6: setup/shop/settings/card snapshots over the NUS vocabulary, buy/reject/settings round-trips
 # the same checks without the LLM selftest, for a checkout with no model
 ifdef NOMODEL
 SELFTESTS := $(filter-out --selftest-llm --selftest-model --selftest-look-once --selftest-nod --selftest-left-edge,$(SELFTESTS))
@@ -411,6 +413,160 @@ $(BUILD)/%.o: %.c
 clean:
 	rm -rf build build-round build-watch build-square build-p4 build-tab5 fishsim fishsim-round fishsim-watch fishsim-square fishsim-p4 fishsim-tab5 fishsim*-mixold
 
+# Task 3: the tank_t snapshot codec host test (plain gcc, no SDL, no miniz -
+# V3 is a zero-run RLE over the raw tank_t, so the board allocates nothing).
+SNAPSHOT_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I../common -Wall -Wextra -Wno-unused-parameter
+SNAPSHOT_SRCS := selftest_tank_snapshot.c ../common/tank_snapshot.c
+
+snapshot-test:
+	@mkdir -p build
+	$(CC) $(SNAPSHOT_CFLAGS) $(SNAPSHOT_SRCS) -o build/snapshot-test -lm
+	./build/snapshot-test
+
+# Task 6: the BLE tank-frame throttle clock. Plain gcc, no IDF deps: the
+# due/period clock is pure C, pinned here before it paces ble_tank_poll.
+ble-tank-sched-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/ble_tank_sched_host.c ../firmware/main/ble_tank_sched.c -o build/ble-tank-sched-test
+	./build/ble-tank-sched-test
+
+# Task 8: the shared encoded frame. Offer encodes once; every transport drains
+# the same bytes. Plain gcc, no IDF deps; links the snapshot codec only.
+tank-frame-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -DTANK_240SQ=1 -I. -I../common -I../firmware/main ../firmware/host_test/tank_frame_host.c ../firmware/main/ble_tank_frame.c ../firmware/main/ble_tank_sched.c ../common/tank_snapshot.c -o build/tank-frame-test
+	./build/tank-frame-test
+
+# Task 11: the remote console line ring. Plain gcc, no IDF deps: chunked input
+# accumulates to '\n'-ended lines, trailing '\r' stripped, over-long/overflow
+# lines drop and raise the flag.
+remote-ring-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/remote_ring_host.c ../firmware/main/remote_ring.c -o build/remote-ring-test
+	./build/remote-ring-test
+
+# Companion send outcome: w=0 drops the frame and keeps the link; a half frame
+# on the wire (partial) closes once; the header is inline-only, no IDF deps.
+remote-send-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/net_remote_send_host.c -o build/remote-send-test
+	./build/remote-send-test
+
+# Task 1: the compact BLE event lines (sd/nt/nx) and the notice heartbeat state
+# machine. Plain gcc, no SDL: firmware/main/ble_event.c beside its host test.
+ble-event-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -DTANK_240SQ=1 -I../common -I../firmware/main ../firmware/host_test/ble_event_host.c ../firmware/main/ble_event.c -o build/ble-event-test
+	./build/ble-event-test
+
+# Task 5: the board-page companion-UI policy, built and run twice - flag on
+# (CONFIG_POCKET_TANK_COMPANION_UI=1: the panel shows the tank only) and off
+# (the board keeps drawing its own pages). Plain gcc, no SDL.
+COMPANION_UI_SRCS := selftest_companion_ui.c ../common/companion_ui.c
+
+companion-ui-test:
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DCONFIG_POCKET_TANK_COMPANION_UI=1 $(COMPANION_UI_SRCS) -o build/companion-ui-on -lm
+	./build/companion-ui-on
+	$(CC) $(CFLAGS) $(COMPANION_UI_SRCS) -o build/companion-ui-off -lm
+	./build/companion-ui-off
+
+# Task 6: the board-side state/action API for the App pages (docs/ui-protocol.md).
+# Plain gcc, no SDL: the common engine + the sim port stubs beside the selftest;
+# a -DUI_STATE_STANDALONE_MAIN main runs the page snapshots, buy/reject and
+# settings round-trips, name passthrough and the <= 2 KB size gate.
+UI_STATE_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+UI_STATE_SRCS := selftest_ui_state.c ../common/ui_state.c ../common/touch_ui.c \
+	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
+	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
+	../common/gift.c ../common/sdgift.c ../common/swap.c ../common/shelf.c \
+	../common/backgrounds.c ../common/icons.c ../common/icons4.c ../common/vicons.c \
+	../common/audio.c ../common/sounds.c ../common/battery.c ../common/passport.c \
+	../common/link.c ../common/tank_link.c ../common/update.c ../common/wifi_nets.c \
+	../common/advanced.c ../common/boot_show.c ../common/octopus.c ../common/octo.c \
+	../common/jelly.c ../common/school.c ../common/piranha_spike.c ../common/lib_thumbs.c \
+	../common/lib_pics.c ../common/xt_notice.c ui_port_sim.c ../firmware/main/pt_screen.c \
+	persist_port_sim.c net_port_sim.c
+
+ui-state-test:
+	@mkdir -p build
+	$(CC) $(UI_STATE_CFLAGS) -DUI_STATE_STANDALONE_MAIN $(UI_STATE_SRCS) -o build/ui-state-test -lm -lpthread
+	./build/ui-state-test
+
+# Task F1: the bare-glass touch semantic core (common/touch_ui.c). Plain gcc, no
+# SDL: the same common engine + sim port stubs as the ui-state test; a
+# -DTOUCH_UI_STANDALONE_MAIN main runs the card buttons, fish/visitor/critter
+# hit-testing, coins, water fallback and the 10 s card auto-dismiss gates.
+TOUCH_UI_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+TOUCH_UI_SRCS := selftest_touch_ui.c ../common/touch_ui.c ../common/ui_state.c \
+	../common/tank.c ../common/render.c ../common/companion_ui.c ../common/advisor.c \
+	../common/progression.c ../common/setup.c ../common/notice.c ../common/collection.c \
+	../common/gift.c ../common/sdgift.c ../common/swap.c ../common/shelf.c \
+	../common/backgrounds.c ../common/icons.c ../common/icons4.c ../common/vicons.c \
+	../common/audio.c ../common/sounds.c ../common/battery.c ../common/passport.c \
+	../common/link.c ../common/tank_link.c ../common/update.c ../common/wifi_nets.c \
+	../common/advanced.c ../common/boot_show.c ../common/octopus.c ../common/octo.c \
+	../common/jelly.c ../common/school.c ../common/piranha_spike.c ../common/lib_thumbs.c \
+	../common/lib_pics.c ../common/xt_notice.c ui_port_sim.c ../firmware/main/pt_screen.c \
+	persist_port_sim.c net_port_sim.c
+
+touch-ui-test:
+	@mkdir -p build
+	$(CC) $(TOUCH_UI_CFLAGS) -DTOUCH_UI_STANDALONE_MAIN $(TOUCH_UI_SRCS) -o build/touch-ui-test -lm -lpthread
+	./build/touch-ui-test
+
+# Task 13a: the on-demand S3 radio over the BLE console (R20 wire, R21 parse).
+# Plain gcc, no SDL: common/wifi_console.c beside the sim net port. The no-radio
+# contract, the raw set parse, scan/join/status/off replies and the RAM gate
+# line are pinned here.
+WIFI_CONSOLE_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+WIFI_CONSOLE_SRCS := selftest_wifi_console.c ../common/wifi_console.c ../common/wifi_nets.c net_port_sim.c
+
+wifi-console-test:
+	@mkdir -p build
+	$(CC) $(WIFI_CONSOLE_CFLAGS) $(WIFI_CONSOLE_SRCS) -o build/wifi-console-test -lm
+	./build/wifi-console-test
+
+# Task 13c: the board-direct chat (R22 wire). Plain gcc, no SDL: the platform-
+# independent net_llm.c core beside a fake seam; cJSON comes from the IDF tree
+# (in-tree, no new dependency). Gates, https/https-refusal, busy, the UTF-8
+# chunk split, status/timeout mapping and the show/key privacy are pinned here.
+IDF_PATH ?= $(HOME)/esp-idf
+NET_LLM_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -I$(IDF_PATH)/components/json/cJSON -Wall -Wextra -Wno-unused-parameter
+NET_LLM_SRCS := selftest_net_llm.c ../firmware/main/net_llm.c $(IDF_PATH)/components/json/cJSON/cJSON.c
+
+net-llm-test:
+	@mkdir -p build
+	$(CC) $(NET_LLM_CFLAGS) $(NET_LLM_SRCS) -o build/net-llm-test -lm
+	./build/net-llm-test
+
+# Per-device brain token/name pure parser: token/name validation, the exact
+# BRAIN| reply lines and the untouched-store reject paths. Plain gcc, no IDF.
+BRAIN_TOKEN_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_TOKEN_SRCS := selftest_brain_token.c ../common/brain_token.c ../common/brain_cmd.c
+brain-token-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_TOKEN_CFLAGS) $(BRAIN_TOKEN_SRCS) -o build/brain-token-test -lm
+	./build/brain-token-test
+
+# The pure `brain status` reply snapshot: injected status callback, goal `-`
+# default and the field formatting. Plain gcc, no net_brain/tank dependency.
+BRAIN_STATUS_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_STATUS_SRCS := selftest_brain_status.c ../common/brain_token.c ../common/brain_cmd.c
+brain-status-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_STATUS_CFLAGS) $(BRAIN_STATUS_SRCS) -o build/brain-status-test -lm
+	./build/brain-status-test
+
+# The pure /decide reply body parser: goal/urgency/confidence/runner_up ranges,
+# empty/whitespace body and the reason strings. Plain gcc, no IDF.
+BRAIN_REPLY_CFLAGS := -std=c11 -O2 -DTANK_240SQ=1 -I. -I../common -I../firmware/main -Wall -Wextra -Wno-unused-parameter
+BRAIN_REPLY_SRCS := selftest_brain_reply.c ../common/brain_reply.c
+brain-reply-test:
+	@mkdir -p build
+	$(CC) $(BRAIN_REPLY_CFLAGS) $(BRAIN_REPLY_SRCS) -o build/brain-reply-test -lm
+	./build/brain-reply-test
+
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test remote-ring-test remote-send-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test brain-token-test brain-status-test brain-reply-test
