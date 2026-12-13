@@ -342,9 +342,10 @@ static void pend_stage(pend_t *p, uint8_t type, const uint8_t *pay, uint16_t len
 }
 
 /* Resume the pending frame: non-blocking write from p->off.
- * Returns 1 when the frame is fully written, 0 when it must wait for the
- * socket to become writable again, -1 on a hard write error or a stall (no
- * progress for TX_STALL_MS). A partial write resumes here, it never closes. */
+ * Returns 1 when fully written, 0 waiting for the socket to become writable,
+ * -1 on a hard write error, -2 when the frame stalled (no progress for
+ * TX_STALL_MS). A partial write resumes here; one frame's bytes stay
+ * contiguous on the wire. */
 static int pend_flush(pend_t *p, int fd) {
     if (!p->on) return 1;
     for (;;) {
@@ -358,8 +359,18 @@ static int pend_flush(pend_t *p, int fd) {
         if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
         return -1;
     }
-    if (esp_timer_get_time() - p->last_us >= TX_STALL_MS * 1000) return -1;
+    if (esp_timer_get_time() - p->last_us >= TX_STALL_MS * 1000) return -2;
     return 0;
+}
+
+/* A frame is in flight once the first byte has been written (off>0); its
+ * remaining bytes must finish before the other slot starts. */
+static bool pend_inflight(const pend_t *p) { return p->on && p->off > 0; }
+
+/* Drop a stalled half-frame and restart from the next frame header; never
+ * splice another frame's bytes into it. */
+static void pend_abort(pend_t *p) {
+    p->on = false; p->off = 0; p->len = 0; p->last_us = 0;
 }
 
 /* Stage a frame into the given pending slot. Returns SEND_OK when staged,
@@ -800,15 +811,24 @@ static void remote_task(void *arg) {
         }
         if (s_client < 0) continue;
 
-        /* Control frames (PONG / reply LINE) drain before snapshots every
-         * round: the heartbeat must never wait behind a lingering snapshot
-         * half-frame. Resume the in-flight control frame, then stage the next
-         * queued LINE and write it if the socket is writable. */
-        int fr = pend_flush(&s_pend_ctrl, s_client);
-        if (fr < 0) { close_client("tx-stall"); continue; }
+        /* Frame atomicity: if a frame is half-written (off>0) on either slot,
+         * finish only that one before touching the other slot; a control frame
+         * must never splice into a snapshot half-frame. Control wins only when
+         * choosing the next frame to start. */
+        pend_t *active = pend_inflight(&s_pend_ctrl) ? &s_pend_ctrl
+                       : pend_inflight(&s_pend)       ? &s_pend    : NULL;
+        if (active) {
+            int fr = pend_flush(active, s_client);
+            if (fr == -1) { close_client("tx-error"); continue; }
+            if (fr == -2) {
+                ESP_LOGW(TAG, "remote: tx-abort half-frame type=%u fd=%d",
+                         active->buf[0], s_client);
+                pend_abort(active);
+            }
+        }
+
         if (!drain_tx()) continue;
         if (s_client < 0) continue;
-        pend_flush(&s_pend_ctrl, s_client);
         /* Drain a back-to-back snapshot burst this round: the mailbox is
          * latest-wins, so an offer posted between two sends rides the next
          * slot without waiting a full select round. Cap at three so a slow
@@ -816,7 +836,20 @@ static void remote_task(void *arg) {
         for (int snap_round = 0; snap_round < 3 && s_client >= 0; snap_round++) {
             if (!drain_snapshot()) break;
         }
-        pend_flush(&s_pend, s_client);
+
+        /* Nothing in flight: start the next frame, control first. */
+        if (!pend_inflight(&s_pend_ctrl) && !pend_inflight(&s_pend)) {
+            pend_t *next = s_pend_ctrl.on ? &s_pend_ctrl : s_pend.on ? &s_pend : NULL;
+            if (next) {
+                int fr = pend_flush(next, s_client);
+                if (fr == -1) { close_client("tx-error"); continue; }
+                if (fr == -2) {
+                    ESP_LOGW(TAG, "remote: tx-abort half-frame type=%u fd=%d",
+                             next->buf[0], s_client);
+                    pend_abort(next);
+                }
+            }
+        }
     }
 }
 
