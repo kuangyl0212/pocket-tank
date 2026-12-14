@@ -12542,7 +12542,12 @@ static int tools_tile_at(const tank_t *t, int fish, float x, float y) {
         if (tx[k] == X + TILE_PAD) x0 = X - RENDER_CARD_HIT_SIDE;
         if (tx[k] + TILE_W == X + W - TILE_PAD) x1 = X + W + 16;
         if (ty[k] == Y + TILE_PAD) y0 = Y;
-        if (ty[k] + TILE_H == Y + H - TILE_PAD) y1 = TANK_H;
+        /* the bezel's slack is for a box that stands AT the bezel: the one row
+         * under the card ends ~100 px up the glass, and reaching from there to
+         * the bottom turned the whole lower-left quadrant into a tool tap while
+         * a card was up (a finger on a fish down there picked SPONGE and closed
+         * the card). A box that is not at the foot gets no more than a tile. */
+        if (ty[k] + TILE_H == Y + H - TILE_PAD && Y + H + TILE_H >= TANK_H) y1 = TANK_H;
 #if defined(TANK_ROUND)
         x1 = RENDER_CARD_X - RENDER_CARD_HIT_SIDE;        /* (the card's slop starts there) */
         if (k == n - 1) y1 = Y + H + 12;                 /* the column ends mid-glass: a little below it, not the bezel */
