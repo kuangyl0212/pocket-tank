@@ -107,6 +107,28 @@ static void test_card_empty_glass_closes(void) {
     CHECK(food_alive() == before, "the empty-glass tap did not feed the tank");
 }
 
+/* A card up owns the glass: every lift on the empty glass is the dismissal,
+ * including a slow one. The phone sends a 400 ms press as `ui release`, not
+ * `ui tap`, so gating the dismissal on the 350 ms tap window would make the
+ * card undismissable by hand - the 10 s timer would be the only way out. */
+static void test_card_slow_press_closes(void) {
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "slow dismiss: the card is up");
+    int before = food_alive();
+    tap_at(300.0f, 300.0f, false, true);                /* quick=false: a slow still lift */
+    CHECK(touch_ui_selected(&U) == -1, "slow dismiss: a slow still lift closes the card");
+    CHECK(food_alive() == before, "slow dismiss: it did not feed the tank");
+
+    /* the bare glass keeps its own meaning: a slow press there is the hold */
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 300.0f, false, true);
+    CHECK(touch_ui_selected(&U) == -1, "slow dismiss: bare glass still opens nothing");
+    CHECK(T.tool == TOOL_HAND, "slow dismiss: bare glass still picks up no tool");
+}
+
 static void test_fish_hit_radius_and_snapshot(void) {
     fresh();
     one_fish_at(120.0f, 150.0f);
@@ -519,6 +541,7 @@ int selftest_touch_ui(void) {
     fails = 0;
     test_feed_surface();
     test_card_empty_glass_closes();
+    test_card_slow_press_closes();
     test_fish_hit_radius_and_snapshot();
     test_visitor_passport();
     test_crab_coin();
@@ -551,7 +574,7 @@ int selftest_touch_ui(void) {
     if (fails) { printf("touch-ui: %d check(s) FAILED\n", fails); return 1; }
     printf("touch-ui: feed, card dismiss, 38 px + snapshot, visitor, crab coin, snail/urchin/"
            "seahorse/shrimp cards, crab scare, tool lock, GIVE modal, 10 s auto-dismiss, synthetic "
-           "finger, hold/decor/feed-drag boundaries, card-owned glass, card switch / NEXT, still "
+           "finger, hold/decor/feed-drag boundaries, card-owned glass + slow dismiss, card switch / NEXT, still "
            "gate, knock bypass, octopus body, W window: all passed\n");
     return 0;
 }

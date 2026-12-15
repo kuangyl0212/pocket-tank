@@ -249,7 +249,9 @@ int touch_ui_tap(touch_ui_t *u, tank_t *t, float x, float y, bool quick, bool st
     if (r != TOUCH_UI_NONE) return r;
 
     if (!still) return TOUCH_UI_NONE;                 /* a sliding lift answers no fish, critter or water tap (ft3168:1074) */
-    if (!quick) return TOUCH_UI_NONE;                 /* a slow press was the hold (ft3168:1292) */
+    /* a slow press was the hold (ft3168:1292) - except with a card up: it owns
+     * the glass, so a still slow lift is the dismissal, not a hold */
+    if (!quick && u->sel < 0) return TOUCH_UI_NONE;
     if (t->tool != TOOL_HAND) { u->sel = -1; return TOUCH_UI_NONE; }   /* the tool in hand: DONE first (ft3168:1174) */
 
     /* the octopus's raised sand dollar first in line, then the crab's
@@ -378,8 +380,12 @@ int touch_ui_end(touch_ui_t *u, tank_t *t, float x, float y) {
         return TOUCH_UI_FEED;
     }
 
-    /* 4. a slow press on the water is the hold, not a tap */
-    if (!quick) {
+    /* 4. a slow press on the water is the hold, not a tap. A card up is the
+     *    exception: the glass is the card's, so a still slow lift is the same
+     *    dismissal. The phone sends a 400 ms press as `ui release`, never as
+     *    `ui tap`, so gating the dismissal on the 350 ms tap window would leave
+     *    the card with only the 10 s timer as a way out */
+    if (!quick && u->sel < 0) {
         if (held_us > DECOR_HOLD_US &&
             fabsf(dx) < DECOR_HOLD_PX && fabsf(dy) < DECOR_HOLD_PX &&
             tank_decor_hit(t, f->press_x, f->press_y) >= 0) {
@@ -395,7 +401,10 @@ int touch_ui_end(touch_ui_t *u, tank_t *t, float x, float y) {
         return TOUCH_UI_NONE;
     }
 
-    /* 5. quick: the full tap chain (coins, fish, visitors, critters, water) */
+    /* 5. quick, or a slow still lift while a card is up: the full tap chain
+     *    (coins, fish, visitors, critters, water). touch_ui_tap's own `still`
+     *    guard still drops a lift that drifted, so a slow drag never dismisses
+     *    and never feeds */
     r = touch_ui_tap(u, t, x, y, true, still);
     f->down = false;
     return r;
