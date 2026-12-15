@@ -549,7 +549,7 @@ static int selftest_touch_verbs(void) {
 static int selftest_light_startle(void) {
     int start = fails;
     fresh_tank();
-    char resp[MAX_RESP];
+    char resp[MAX_RESP], cmd[24];
     int page, err;
 
     /* (a) three single remote taps: no light flip, no startle, no burst count */
@@ -572,6 +572,43 @@ static int selftest_light_startle(void) {
     rc = ui_state_dispatch(&T, "startle 120 120", resp, sizeof resp, &page, &err);
     CHECK(rc == UI_OK, "ui startle accepted");
     CHECK(T.startled, "ui startle startled the school");
+
+    /* (d) 卡开着：两条显式动词都该被吞 */
+    fresh_tank();
+    ui_port_remote_reset();
+    T.n_fish = 1; T.fish[0].x = 120.0f; T.fish[0].y = 150.0f; T.fish[0].away = false;
+    int fpx, fpy; pt_world_to_panel(120.0f, 150.0f, &fpx, &fpy);
+    snprintf(cmd, sizeof cmd, "tap %d %d", fpx, fpy);
+    ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(ui_port_selected_card() == 0, "牌已开");
+    bool off0 = T.light_manual_off;
+    rc = ui_state_dispatch(&T, "light", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "卡开着时 light 不是错误");
+    long ign = 0;
+    CHECK(j_int(resp, "ignored", &ign) && ign == 1, "卡开着时 light 回 ignored");
+    CHECK(T.light_manual_off == off0, "卡开着时灯不动");
+    rc = ui_state_dispatch(&T, "startle 120 120", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "卡开着时 startle 不是错误");
+    CHECK(!T.startled, "卡开着时鱼不惊");
+
+    /* (e) 工具在手：同样两条 */
+    fresh_tank();
+    ui_port_remote_reset();
+    ui_state_dispatch(&T, "tool sponge", resp, sizeof resp, &page, &err);
+    off0 = T.light_manual_off;
+    ui_state_dispatch(&T, "light", resp, sizeof resp, &page, &err);
+    CHECK(T.light_manual_off == off0, "工具在手时灯不动");
+    ui_state_dispatch(&T, "startle 120 120", resp, sizeof resp, &page, &err);
+    CHECK(!T.startled, "工具在手时鱼不惊");
+
+    /* (f) 守卫会撤：裸玻璃两条都要回来 */
+    fresh_tank();
+    ui_port_remote_reset();
+    off0 = T.light_manual_off;
+    ui_state_dispatch(&T, "light", resp, sizeof resp, &page, &err);
+    CHECK(T.light_manual_off != off0, "裸玻璃 light 照样翻");
+    ui_state_dispatch(&T, "startle 120 120", resp, sizeof resp, &page, &err);
+    CHECK(T.startled, "裸玻璃 startle 照样惊");
     return fails - start;
 }
 

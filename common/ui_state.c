@@ -484,20 +484,31 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         rc = UI_OK;
     } else if (!strcmp(verb, "light")) {
         /* the explicit light verb: the phone owns the double-tap judgement;
-         * the board settles the light directly, no burst counting. */
-        tank_light_toggle(t);
+         * the board settles the light directly, no burst counting. A card or a
+         * tool in hand owns the glass: the verdict is spent. */
         jb_t b; jb_init(&b, out, cap);
-        jb_put(&b, "{}");
+        if (ui_port_selected_card() >= 0 || t->tool != TOOL_HAND) {
+            jb_put(&b, "{\"ignored\":1}");
+        } else {
+            tank_light_toggle(t);
+            jb_put(&b, "{}");
+        }
         *page = UI_PAGE_TANK;
         rc = UI_OK;
     } else if (!strcmp(verb, "startle")) {
         /* the explicit spook verb: the App grouped the three taps; the board
-         * just spooks the school at the mapped point. */
+         * just spooks the school at the mapped point. A card or a tool in hand
+         * owns the glass: the verdict is spent. */
         long x, y;
         if (!parse_panel_xy(arg, &x, &y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-        if (!ui_port_panel_startle(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-        jb_t b; jb_init(&b, out, cap);
-        jb_put(&b, "{}");
+        if (ui_port_selected_card() >= 0 || t->tool != TOOL_HAND) {
+            jb_t b; jb_init(&b, out, cap);
+            jb_put(&b, "{\"ignored\":1}");
+        } else {
+            if (!ui_port_panel_startle(t, (int)x, (int)y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+            jb_t b; jb_init(&b, out, cap);
+            jb_put(&b, "{}");
+        }
         *page = UI_PAGE_TANK;
         rc = UI_OK;
     } else if (!strcmp(verb, "tool")) {

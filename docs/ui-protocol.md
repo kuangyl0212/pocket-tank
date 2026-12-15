@@ -95,6 +95,22 @@ runs the button verb.
 A second `ui press` while a finger is already down **replaces** the held press:
 the coordinates, snapshot and press stamp reset; it does not stack two fingers.
 
+### Explicit light / startle verbs
+
+The App owns the gesture grouping and sends these two settled verdicts; the
+board executes them directly, with no local burst counting.
+
+| Command               | Effect                                                            | Reply                  |
+|-----------------------|-------------------------------------------------------------------|------------------------|
+| `ui light`            | settle the manual lamp (the phone grouped the double tap)        | `{}` or `{"ignored":1}` |
+| `ui startle <x> <y>`  | spook the school at the mapped panel point                        | `{}` or `{"ignored":1}` |
+
+While a card is open (`sel >= 0`) or a tool is in hand (`tool != 0`) the glass
+belongs to that mode: both verbs are answered `{"ignored":1}` with `UI_OK` (no
+error, no log spam) and the lamp and school are left whole. This is the same
+card/tool judgement the `ui tap` card branch applies. Coordinates are parsed
+before the gate: a malformed `startle` still replies `bad_arg`.
+
 ## EVT: live ui state line
 
 Subscribers to the EVT characteristic receive, in addition to the existing
