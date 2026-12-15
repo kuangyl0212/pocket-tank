@@ -546,6 +546,35 @@ static int selftest_touch_verbs(void) {
  * Three remote taps must move neither the light nor the spook - no local
  * multi-tap judgement here. `ui light` settles the light; `ui startle x y`
  * spooks the school at the mapped point. */
+/* Review Focus 2 (the reachability floor): with a card up, a tap on the blank
+ * glass still reaches the board as `ui tap` and must close the card. The phone
+ * sends the tap, the board owns the verdict - this pins the verb path
+ * (press + release through touch_ui_end), not just touch_ui_tap directly. */
+static int selftest_card_blank_tap(void) {
+    int start = fails;
+    fresh_tank();
+    ui_port_remote_reset();
+    char cmd[24], resp[MAX_RESP];
+    int page, err;
+
+    T.n_fish = 1; T.fish[0].x = 120.0f; T.fish[0].y = 150.0f; T.fish[0].away = false;
+    int fx, fy; pt_world_to_panel(120.0f, 150.0f, &fx, &fy);
+    snprintf(cmd, sizeof cmd, "tap %d %d", fx, fy);
+    ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(ui_port_selected_card() == 0, "blank-tap: the fish card is up");
+
+    /* (300,100) in world sits outside the card box (x 2..150) and off the surface */
+    int bx, by; pt_world_to_panel(300.0f, 100.0f, &bx, &by);
+    snprintf(cmd, sizeof cmd, "tap %d %d", bx, by);
+    int rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "blank-tap: accepted");
+    long act = -1;
+    CHECK(j_int(resp, "act", &act), "blank-tap: reply carries an act");
+    CHECK(act == TOUCH_UI_CARD_CLOSE, "blank-tap: CARD_CLOSE reported");
+    CHECK(ui_port_selected_card() == -1, "blank-tap: the card closed");
+    return fails - start;
+}
+
 static int selftest_light_startle(void) {
     int start = fails;
     fresh_tank();
@@ -722,6 +751,7 @@ int selftest_ui_state(void) {
     fails += selftest_touch();
     fails += selftest_companion_gestures();
     fails += selftest_touch_verbs();
+    fails += selftest_card_blank_tap();
     fails += selftest_light_startle();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
