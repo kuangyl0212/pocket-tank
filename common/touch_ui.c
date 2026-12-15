@@ -369,8 +369,10 @@ int touch_ui_end(touch_ui_t *u, tank_t *t, float x, float y) {
      *    an ignored press drops any card that was up (ft3168:1176) */
     if (t->tool != TOOL_HAND) { u->sel = -1; f->down = false; return TOUCH_UI_NONE; }
 
-    /* 3. a pull-down starting at the top edge feeds the tank (ft3168:1354) */
-    if (f->press_y - tank_glass_top(f->press_x) < FEED_DRAG_TOP && dy >= FEED_DRAG_DY) {
+    /* 3. a pull-down starting at the top edge feeds the tank (ft3168:1354).
+     *    A card up owns the glass: this lift is swallowed, no pellets, card stays */
+    if (u->sel < 0 &&
+        f->press_y - tank_glass_top(f->press_x) < FEED_DRAG_TOP && dy >= FEED_DRAG_DY) {
         tank_feed(t, x, 3);
         f->down = false;
         return TOUCH_UI_FEED;

@@ -92,7 +92,8 @@ void touch_ui_press_snapshot(touch_ui_t *u, const tank_t *t);
  * press at any length; the water / fish / critters want a quick tap. A sliding
  * lift (`still` = false) answers no button, fish, critter or water tap: only the
  * page swipe and the top-edge feed drag are outside this chain, and those are
- * port-level gestures. */
+ * port-level gestures. While a card is up the glass belongs to the card: the
+ * top-edge feed drag is behind the card judgement too and is swallowed, no feed. */
 int  touch_ui_tap(touch_ui_t *u, tank_t *t, float x, float y, bool quick, bool still);
 /* card buttons only (no fish / visitor / critter / water fallback): the explicit
  * card verb calls this directly. A deliberate press is still by definition.

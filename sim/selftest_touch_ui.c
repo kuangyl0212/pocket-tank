@@ -319,6 +319,50 @@ static void test_feed_drag_boundaries(void) {
     CHECK(food_alive() == b, "starting 60 px off the surface does not feed");
 }
 
+static void test_card_owns_glass(void) {
+    const float top300 = tank_glass_top(300.0f);
+    const float top120 = tank_glass_top(120.0f);
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "牌已开");
+    int b = food_alive();
+    tap_at(300.0f, top300 + 5.0f, true, true);           /* 水面，离卡远 */
+    CHECK(food_alive() == b, "卡开着时点水面不掉子");
+    CHECK(touch_ui_selected(&U) == -1, "那一下关的是卡");
+
+    fresh();
+    one_fish_at(120.0f, 150.0f);
+    tap_at(120.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "牌又开了");
+    b = food_alive();
+    int r = finger_flow(120.0f, top120 + 10.0f, 120.0f, top120 + 55.0f, 0.1);
+    CHECK(r != TOUCH_UI_FEED, "卡开着时下拉被吞");
+    CHECK(food_alive() == b, "卡开着时下拉不掉子");
+    CHECK(touch_ui_selected(&U) == 0, "卡没被这一下滑走");
+}
+
+static void test_card_switch_and_next(void) {
+    fresh();
+    T.n_fish = 2;
+    T.fish[0].x = 250.0f; T.fish[0].y = 150.0f; T.fish[0].away = false;
+    T.fish[1].x = 350.0f; T.fish[1].y = 150.0f; T.fish[1].away = false;
+    int b = food_alive();
+    tap_at(250.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "第一条鱼的卡开了");
+    tap_at(350.0f, 150.0f, true, true);
+    CHECK(touch_ui_selected(&U) == 1, "点另一条鱼换卡");
+
+    const float nx = (float)(RENDER_NEXT_X + RENDER_NEXT_W / 2);
+    const float ny = (float)(RENDER_NEXT_Y + RENDER_NEXT_H / 2);
+    CHECK(render_next_hit(nx, ny), "箭头就在命中框中心");
+    tap_at(nx, ny, true, true);
+    CHECK(touch_ui_selected(&U) == 0, "NEXT 箭头切到下一条");
+    tap_at(nx, ny, true, true);
+    CHECK(touch_ui_selected(&U) == 1, "到头绕回第一条");
+    CHECK(food_alive() == b, "换卡和箭头都不掉子");
+}
+
 static void test_slide_lift_no_card(void) {
     fresh();
     one_fish_at(120.0f, 150.0f);
@@ -491,6 +535,8 @@ int selftest_touch_ui(void) {
     test_hold_calm_boundaries();
     test_decor_hold_boundaries();
     test_feed_drag_boundaries();
+    test_card_owns_glass();
+    test_card_switch_and_next();
     test_slide_lift_no_card();
     test_slide_lift_no_tool();
     test_slide_lift_still_feeds();
@@ -505,7 +551,8 @@ int selftest_touch_ui(void) {
     if (fails) { printf("touch-ui: %d check(s) FAILED\n", fails); return 1; }
     printf("touch-ui: feed, card dismiss, 38 px + snapshot, visitor, crab coin, snail/urchin/"
            "seahorse/shrimp cards, crab scare, tool lock, GIVE modal, 10 s auto-dismiss, synthetic "
-           "finger, hold/decor/feed-drag boundaries, still gate, knock bypass, octopus body, W window: all passed\n");
+           "finger, hold/decor/feed-drag boundaries, card-owned glass, card switch / NEXT, still "
+           "gate, knock bypass, octopus body, W window: all passed\n");
     return 0;
 }
 
