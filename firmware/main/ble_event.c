@@ -97,19 +97,26 @@ int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
 #define BLE_UI_HEARTBEAT_US 1000000         /* same ui state re-sent once a second */
 
 int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *modal,
-                      bool pill, bool lock, bool night, int64_t now_us,
-                      char *buf, int cap) {
+                      bool pill, bool lock, bool night, const setup_view_t *setup,
+                      int64_t now_us, char *buf, int cap) {
     if (st == NULL) return 0;
     if (modal == NULL) modal = "";
 
+    setup_view_t sv;
+    if (setup) sv = *setup;
+    else { memset(&sv, 0, sizeof sv); sv.page = -1; }
+
     bool same = st->has_sent && st->sel == sel && st->tool == tool &&
                 st->pill == pill && st->lock == lock && st->night == night &&
-                st->modal && strcmp(st->modal, modal) == 0;
+                st->modal && strcmp(st->modal, modal) == 0 &&
+                st->setup.page == sv.page && memcmp(&st->setup, &sv, sizeof sv) == 0;
     if (same && now_us - st->last_us < BLE_UI_HEARTBEAT_US) return 0;
 
     int wrote = snprintf(buf, (size_t)cap,
-        "{\"t\":\"ui\",\"sel\":%d,\"tool\":%d,\"modal\":\"%s\",\"pill\":%d,\"lock\":%d,\"night\":%d}\n",
-        sel, tool, modal, pill ? 1 : 0, lock ? 1 : 0, night ? 1 : 0);
+        "{\"t\":\"ui\",\"sel\":%d,\"tool\":%d,\"modal\":\"%s\",\"pill\":%d,\"lock\":%d,\"night\":%d,\"setup\":[%d,%d,%d,%d,%d,%d,%d,%u]}\n",
+        sel, tool, modal, pill ? 1 : 0, lock ? 1 : 0, night ? 1 : 0,
+        sv.page, sv.slot, sv.kbd, sv.typed, sv.kb_page, sv.can_undo, sv.st_axis,
+        (unsigned)sv.note_until_ms);
     if (wrote < 0 || wrote >= cap) { buf[0] = '\0'; return 0; }
 
     st->has_sent = true;
@@ -119,6 +126,7 @@ int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *m
     st->pill = pill;
     st->lock = lock;
     st->night = night;
+    st->setup = sv;
     st->last_us = now_us;
     return wrote;
 }
