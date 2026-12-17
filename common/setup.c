@@ -121,7 +121,8 @@ static bool   s_tap_press;     /* ... named for the release's setup_activate (a 
 static double s_sell_clock;    /* ... when: a second tap within SETUP_SELL_WAIT_S is the same press doubled, not the yes (0.4, the
                                   11-02 sweep: a double-tap sold the piece - after the pumpkin leaves the shop, for good) */
 #define SETUP_SELL_WAIT_S TAP_W_S   /* as the fish card's SELL (render.c MSP_SELL_WAIT_S) */
-static int   s_same_note;      /* the editor (0.4): frames left of "SAME AS ITS BODY" after a tap on the struck-out swatch */
+#define SETUP_SAME_NOTE_S 2.5   /* the "SAME AS ITS BODY" note lasts this many tank-clock seconds */
+static double s_same_note_until;   /* tank-clock deadline (s) for the note; 0 = off (was a frame count) */
 /* the legacy keyboards (setup.h, SETUP_KBD_*) */
 static int  s_kbd;             /* the name page's design: the wheel unless the director says otherwise */
 static bool s_typed;           /* this name page: the keeper has typed (the default is gone) */
@@ -537,6 +538,46 @@ static st_look_t s_st_undo; static bool s_st_can_undo;     /* ROLL reads UNDO un
 static int   s_st_axis;            /* the handle this drag has taken: 0 none yet, 1 length / tail, 2 height / top fin, 3 bottom fin */
 static bool  s_st_press;           /* this press began on the stage */
 static float s_st_v0, s_st_last;   /* the value where the drag took it; the last one set (the tick at a named value) */
+/* THE SETUP VIEW (companion native mirror): export the wizard's own state to
+ * one plain struct; anything that is not a wizard page (rename, birth, lab,
+ * place, about...) exports page -1. */
+void setup_view_get(setup_view_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->page = -1;
+    if (!s_active || s_page < 0 || s_page >= SETUP_PG_N) return;   /* the wizard's own pages are 0..SETUP_PG_N-1 */
+    out->page = (int16_t)s_page;
+    out->slot = (int8_t)s_slot;
+    out->kbd = (uint8_t)s_kbd;
+    out->typed = s_typed ? 1 : 0;
+    out->kb_page = (uint8_t)(s_kb_page & 1);
+    out->can_undo = s_st_can_undo ? 1 : 0;
+    out->st_axis = (uint8_t)s_st_axis;
+    out->note_until_ms = s_same_note_until > 0.0 ? (uint32_t)(s_same_note_until * 1000.0 + 0.5) : 0u;
+}
+/* Re-inject the view: a page in 0..SETUP_PG_N-1 reopens that wizard page;
+ * anything else (NULL, page -1) leaves the setup off. The other flow flags
+ * are all reset first. */
+void setup_view_put(tank_t *t, const setup_view_t *v) {
+    const bool on = v && v->page >= 0 && v->page < SETUP_PG_N;
+    s_birth = false; s_place = false; s_rename = false; s_about = false;
+    s_lab = false; s_sdg = 0; s_evo = false; s_crit = -1; s_fish = -1; s_item = 0; s_ref = -1;
+    s_down = false; s_spun = false; s_wh = 0; s_st_press = false; s_st_axis = 0;
+    s_active = on;
+    if (on) {
+        s_page = v->page;
+        s_slot = v->slot < 0 ? 0 : v->slot >= FISH_NAME_MAX ? FISH_NAME_MAX - 1 : v->slot;
+        s_kbd = v->kbd <= SETUP_KBD_PAGES ? v->kbd : SETUP_KBD_WHEEL;
+        s_typed = v->typed ? 1 : 0;
+        s_kb_page = v->kb_page & 1;
+        s_st_can_undo = v->can_undo != 0;
+        s_st_axis = v->st_axis <= 3 ? v->st_axis : 0;
+        s_same_note_until = v->note_until_ms ? (double)v->note_until_ms / 1000.0 : 0.0;
+    } else {
+        s_same_note_until = 0.0;
+    }
+    if (t) stage(t);
+}
 static st_look_t st_look(const fish_t *f) { st_look_t l = { f->shape, f->fins, { f->body[0], f->body[1] }, { f->finl[0], f->finl[1], f->finl[2] } }; return l; }
 static void st_wear(fish_t *f, const st_look_t *l) { f->shape = l->shape; f->fins = l->fins; memcpy(f->body, l->body, 2); memcpy(f->finl, l->finl, 3); }
 static void st_roll(tank_t *t, int fish) {
@@ -615,7 +656,7 @@ void setup_begin_lab(tank_t *t) {
     f->preset = preset; f->stage = STAGE_FRY; f->size = 0.5f; f->parent_a = f->parent_b = -1; f->pattern = PATTERN_BARS;
     tank_set_look(t, SETUP_LAB_SLOT, LOOK_BODY[0], LOOK_ACCENT[4]);
     s_sdg = 0; s_evo = false; s_step_at = -1e9; s_active = true; s_lab = true; s_birth = false; s_place = false; s_rename = false; s_about = false; s_fish = -1; s_crit = -1;
-    s_page = SETUP_PG_LAB_BODY; s_slot = 0; s_wh_changed = WHEEL_NEVER; s_down = false; s_typed = false; s_kb_page = 0; s_same_note = 0;
+    s_page = SETUP_PG_LAB_BODY; s_slot = 0; s_wh_changed = WHEEL_NEVER; s_down = false; s_typed = false; s_kb_page = 0; s_same_note_until = 0.0;
     s_st_can_undo = false; s_st_axis = 0; s_st_press = false;
     s_lab_fish = *f;
     stage(t);
@@ -1226,13 +1267,13 @@ static void setup_activate_in(tank_t *t, int id) {
             if (s_birth) progression_newborn_done(t); else progression_setup_done(t);
             return;
         }
-        s_page++; s_slot = 0; s_wh_changed = WHEEL_NEVER; s_typed = false; s_kb_page = 0; s_same_note = 0; s_st_can_undo = false; stage(t);
+        s_page++; s_slot = 0; s_wh_changed = WHEEL_NEVER; s_typed = false; s_kb_page = 0; s_same_note_until = 0.0; s_st_can_undo = false; stage(t);
         return;
     }
     if (id == SETUP_HIT_BACK) {
         if (page_is_name()) tidy_name(t, page_fish());
         if (s_page > first_page()) s_page--;
-        s_slot = 0; s_wh_changed = WHEEL_NEVER; s_typed = false; s_kb_page = 0; s_same_note = 0; s_st_can_undo = false; stage(t);
+        s_slot = 0; s_wh_changed = WHEEL_NEVER; s_typed = false; s_kb_page = 0; s_same_note_until = 0.0; s_st_can_undo = false; stage(t);
         return;
     }
     if (page_is_stretch()) {                            /* (0.4.3) ROLL / UNDO, a named body or set in one tap; the stage answers a drag only */
@@ -1262,7 +1303,7 @@ static void setup_activate_in(tank_t *t, int id) {
         for (int k = 0; k < n; k++)
             if (id >= r[k].hit0 && id < r[k].hit0 + r[k].n) {
                 int v = id - r[k].hit0;
-                if (r[k].gene == GENE_ACCENT && LOOK_ACCENT[v] == f->color) { s_same_note = 75; return; }   /* struck out: say why (~3 s) */
+                if (r[k].gene == GENE_ACCENT && LOOK_ACCENT[v] == f->color) { s_same_note_until = t->clock + SETUP_SAME_NOTE_S; return; }   /* struck out: say why */
                 if (r[k].gene == GENE_PATTERN && v == f->pattern) v = PATTERN_SOLID;   /* the picked tile again: deselected - solid */
                 tank_set_gene(t, page_fish(), r[k].gene, v);
                 return;
@@ -1327,6 +1368,10 @@ static void setup_touch_in(tank_t *t, float x, float y, bool down) {
     }
     if (!down) { s_st_axis = 0; s_st_press = false; }
     s_down = down;
+}
+
+void setup_touch_cancel(void) {   /* the finger is gone (link drop): lift it without activating anything */
+    s_down = false; s_px = 0.0f; s_py = 0.0f; s_spun = false; s_wh = 0; s_st_press = false; s_st_axis = 0;
 }
 
 /* ---- drawing ---- */
@@ -1895,7 +1940,7 @@ uint32_t setup_lab_key(const tank_t *t) {
     if (!setup_lab_black()) return 0;
     const fish_t *f = &t->fish[SETUP_LAB_SLOT];
     uint32_t h = key_add(2166136261u, (uint32_t)s_page);
-    h = key_add(h, (uint32_t)s_st_can_undo | (uint32_t)(s_same_note > 0) << 1);
+    h = key_add(h, (uint32_t)s_st_can_undo | (uint32_t)(t->clock < s_same_note_until) << 1);
     if (!page_is_stretch()) {                           /* (BODY / FINS: every fish on them - the stage's, the fry, the tiles' - is in a moving box, so
                                                            nothing a drag changes is in the still part: a drag never draws the page whole) */
         h = key_add(h, f->color); h = key_add(h, f->accent); h = key_add(h, (uint32_t)f->shape << 16 | f->fins << 8 | f->pattern);
@@ -2008,7 +2053,6 @@ void render_setup(const tank_t *t, uint16_t *fb, int stride, double clock) {
     if (bands) setup_lab_bands_draw(t, fb, stride, clock);
 }
 static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double clock) {
-    if (s_same_note > 0) s_same_note--;
     if (!s_active) return;
     if (s_sdg) { render_sdgift(t, fb, stride, clock); return; }
     if (s_evo) { render_evolve(t, fb, stride, clock); return; }
@@ -2312,7 +2356,7 @@ static void render_setup_in(const tank_t *t, uint16_t *fb, int stride, double cl
             int cur = tank_gene(f, r[k].gene);
             char lab[32];
             if (r[k].gene == GENE_PATTERN) snprintf(lab, sizeof lab, "%s  %s", r[k].label, PATTERN_NAMES[cur]);   /* its tiles carry no names */
-            else if (r[k].gene == GENE_ACCENT && s_same_note > 0) snprintf(lab, sizeof lab, "%s  SAME AS ITS BODY", r[k].label);
+            else if (r[k].gene == GENE_ACCENT && clock < s_same_note_until) snprintf(lab, sizeof lab, "%s  SAME AS ITS BODY", r[k].label);
             else snprintf(lab, sizeof lab, "%s", r[k].label);
             bool unused = r[k].gene == GENE_ACCENT && f->pattern == PATTERN_SOLID;   /* a solid fish wears no markings */
             render_text(fb, stride, r[k].x + 2, r[k].y - SETUP_LABEL_DY, 2, unused ? dim(C_CAPT, 45) : C_CAPT, lab);

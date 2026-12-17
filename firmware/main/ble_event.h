@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "notice.h"
+#include "setup.h"
 
 /* 返回写入字节数（不含 NUL），cap 不够返回 0 且 buf[0] = 0 */
 int ble_event_sd(char *buf, int cap, int n);
@@ -52,13 +53,14 @@ typedef struct {
     bool pill;
     bool lock;
     bool night;
+    setup_view_t setup;
     int64_t last_us;
 } ble_event_ui_state_t;
 
 /* 纯状态机:返回 > 0 = buf 里有一条要发的行;0 = 不发(cap 不足或未变化,状态不推进).
  * 任一字段变化立刻发;同一状态每 1_000_000 us 心跳一次. */
 int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *modal,
-                       bool pill, bool lock, bool night, int64_t now_us,
-                       char *buf, int cap);
+                       bool pill, bool lock, bool night, const setup_view_t *setup,
+                       int64_t now_us, char *buf, int cap);
 
 #endif

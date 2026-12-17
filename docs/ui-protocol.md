@@ -74,6 +74,11 @@ non-numeric, missing or out-of-range pair replies `UI|err|bad_arg`.
 (`bad_arg`); an off-glass point likewise. While a card is open the drag stroke
 never reaches the water.
 
+While a setup page is active, the finger verbs route to `setup_touch()` (the same
+rule as the real panel touch port): `press` / `drag` / `release` feed the
+wizard's finger down / move / lift, `tap` is one quick press + release, and
+`knock` is swallowed. Coordinates stay the 0..239 panel pair.
+
 `ui card <x> <y>` routes the point to the card-button chain only. Reply:
 
 - hit:   `{"hit":1,"act":<code>,"btn":"<name>"}` — `code` is one of the
@@ -105,11 +110,12 @@ board executes them directly, with no local burst counting.
 | `ui light`            | settle the manual lamp (the phone grouped the double tap)        | `{}` or `{"ignored":1}` |
 | `ui startle <x> <y>`  | spook the school at the mapped panel point                        | `{}` or `{"ignored":1}` |
 
-While a card is open (`sel >= 0`) or a tool is in hand (`tool != 0`) the glass
-belongs to that mode: both verbs are answered `{"ignored":1}` with `UI_OK` (no
-error, no log spam) and the lamp and school are left whole. This is the same
-card/tool judgement the `ui tap` card branch applies. Coordinates are parsed
-before the gate: a malformed `startle` still replies `bad_arg`.
+While a card is open (`sel >= 0`), a tool is in hand (`tool != 0`), or a setup
+page is active, the glass belongs to that mode: both verbs are answered
+`{"ignored":1}` with `UI_OK` (no error, no log spam) and the lamp and school are
+left whole. This is the same card/tool/setup judgement the `ui tap` card branch
+applies. Coordinates are parsed before the gate: a malformed `startle` still
+replies `bad_arg`.
 
 ## EVT: live ui state line
 
@@ -119,7 +125,7 @@ line is emitted once when any field changes and then on a 1 s heartbeat while
 unchanged; it is quiet otherwise:
 
 ```
-{"t":"ui","sel":<int>,"tool":<int>,"modal":"<id>","pill":0|1,"lock":0|1,"night":0|1}\n
+{"t":"ui","sel":<int>,"tool":<int>,"modal":"<id>","pill":0|1,"lock":0|1,"night":0|1,"setup":[<page>,<slot>,<kbd>,<typed>,<kb_page>,<can_undo>,<st_axis>,<note_until_ms>]}\n
 ```
 
 | Field   | Meaning                                                        |
@@ -130,6 +136,11 @@ unchanged; it is quiet otherwise:
 | `pill`  | battery pill up                                                |
 | `lock`  | touch lock engaged                                             |
 | `night` | night mode on                                                  |
+| `setup` | the first-run wizard state as eight integers `[page, slot, kbd, typed, kb_page, can_undo, st_axis, note_until_ms]`, matching `setup_view_t` in `common/setup.h`. All eight are integers. `page = -1` means there is currently no wizard page to mirror; the other fields mirror the wizard's active name slot, keyboard mode, typed-over flag, letter page, undo availability, held stretch axis and the tank-clock deadline for the "SAME AS ITS BODY" note (`0` = off). |
+
+The `setup` array rides the same emission rule as the other fields: the line is
+sent once the wizard state changes and then on the 1 s heartbeat while
+unchanged; it is quiet otherwise.
 
 `tool=3` (`TOOL_BREED`) is the pairing tool: it is not reachable through any
 remote verb (`ui tool breed` is `bad_arg`), but the engine can hold it while a

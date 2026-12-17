@@ -487,7 +487,7 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
          * the board settles the light directly, no burst counting. A card or a
          * tool in hand owns the glass: the verdict is spent. */
         jb_t b; jb_init(&b, out, cap);
-        if (ui_port_selected_card() >= 0 || t->tool != TOOL_HAND) {
+        if (ui_port_selected_card() >= 0 || t->tool != TOOL_HAND || setup_active()) {
             jb_put(&b, "{\"ignored\":1}");
         } else {
             tank_light_toggle(t);
@@ -501,7 +501,7 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
          * owns the glass: the verdict is spent. */
         long x, y;
         if (!parse_panel_xy(arg, &x, &y)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-        if (ui_port_selected_card() >= 0 || t->tool != TOOL_HAND) {
+        if (ui_port_selected_card() >= 0 || t->tool != TOOL_HAND || setup_active()) {
             jb_t b; jb_init(&b, out, cap);
             jb_put(&b, "{\"ignored\":1}");
         } else {

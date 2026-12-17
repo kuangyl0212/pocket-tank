@@ -28,6 +28,7 @@
 #include "ui_state.h"
 #include "touch_ui.h"
 #include "pt_screen.h"
+#include "render.h"
 
 static tank_t T;
 static int fails;
@@ -641,6 +642,72 @@ static int selftest_light_startle(void) {
     return fails - start;
 }
 
+/* Task 3: while a setup page is up, the remote finger verbs route to
+ * setup_touch(); a link drop cancels the held finger; light / startle are
+ * swallowed during setup. */
+static int selftest_setup_remote_finger(void) {
+    int start = fails;
+    static tank_t S;
+    char resp[2048]; char cmd[64];
+    int page, err;
+    tank_init(&S, 20261217u);
+    while (S.n_fish < 2) if (tank_add_fish(&S, 0, 1) < 0) break;
+    ui_state_dispatch(&S, "setup begin", resp, sizeof resp, &page, &err);
+    CHECK(setup_active() && setup_page() == SETUP_PG_WELCOME, "setup finger begins on WELCOME");
+
+    /* WELCOME's one button (foot centre) and the editor pages' top-right NEXT */
+    int mid_px, mid_py, top_px, top_py;
+    pt_world_to_panel(PAGE_X + SETUP_MID_X + SETUP_BTN_W / 2, PAGE_Y + SETUP_BTN_Y + SETUP_BTN_H / 2, &mid_px, &mid_py);
+    pt_world_to_panel(PAGE_X + SETUP_TOP_NEXT_X + SETUP_TOP_BTN_W / 2, PAGE_Y + SETUP_TOP_BTN_Y + SETUP_BTN_H / 2, &top_px, &top_py);
+
+    /* a press left down across a link reset must not wedge the next touch */
+    ui_state_dispatch(&S, "press 120 120", resp, sizeof resp, &page, &err);
+    ui_port_remote_reset();
+
+    /* a quick tap is press then tap (the App's order) */
+    snprintf(cmd, sizeof cmd, "press %d %d", mid_px, mid_py);
+    ui_state_dispatch(&S, cmd, resp, sizeof resp, &page, &err);
+    snprintf(cmd, sizeof cmd, "tap %d %d", mid_px, mid_py);
+    ui_state_dispatch(&S, cmd, resp, sizeof resp, &page, &err);
+    CHECK(setup_page() == SETUP_PG_BODY_A, "setup finger: reset cancels the held press; press+tap drives NEXT");
+
+    /* editor pages advance with the top-right NEXT (press + release path). A
+     * few frames elapse between the two taps: the doubled-tap step guard only
+     * spends a rapid double within TAP_W_S (0.2 s) of the last step. */
+    S.clock += 0.3;
+    snprintf(cmd, sizeof cmd, "press %d %d", top_px, top_py);
+    ui_state_dispatch(&S, cmd, resp, sizeof resp, &page, &err);
+    snprintf(cmd, sizeof cmd, "release %d %d", top_px, top_py);
+    ui_state_dispatch(&S, cmd, resp, sizeof resp, &page, &err);
+    CHECK(setup_page() == SETUP_PG_FINS_A, "setup finger: press+release advances the editor");
+
+    ui_state_dispatch(&S, "light", resp, sizeof resp, &page, &err);
+    CHECK(strstr(resp, "\"ignored\":1") != NULL, "setup finger: light ignored during setup");
+    ui_state_dispatch(&S, "startle 120 120", resp, sizeof resp, &page, &err);
+    CHECK(strstr(resp, "\"ignored\":1") != NULL, "setup finger: startle ignored during setup");
+
+    /* --- post-setup: taps revert to the water/tool page; no setup state leaks across --- */
+
+    /* (a) a finger held across an external exit: setup_cancel while the press is
+     * conceptually still down. The next inactive-page press must not leave a stale
+     * setup flag that diverts the following release into the setup branch. */
+    ui_state_dispatch(&S, "press 120 120", resp, sizeof resp, &page, &err);   /* setup finger down */
+    setup_cancel(&S);                                                          /* external exit, held */
+    ui_state_dispatch(&S, "press 120 120", resp, sizeof resp, &page, &err);   /* inactive page: water press */
+    CHECK(S.press_known, "post-cancel: water press reaches the engine");
+    ui_state_dispatch(&S, "release 120 120", resp, sizeof resp, &page, &err);
+    /* the release must clear the finger: a further drag is rejected, not fed to a stuck press */
+    int rc = ui_state_dispatch(&S, "drag 121 130", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && !S.drag_active, "post-cancel: release clears the finger; no stuck drag");
+
+    /* (b) a plain blank tap after cancel goes to the water tap, not the setup path */
+    int wx, wy; pt_panel_to_world(120, 120, &wx, &wy);
+    ui_state_dispatch(&S, "tap 120 120", resp, sizeof resp, &page, &err);
+    CHECK((int)S.tap_x == wx && (int)S.tap_y == wy, "post-cancel: blank tap reaches the water tap");
+
+    return fails - start;
+}
+
 static int selftest_extra(void) {
     int start = fails;
     char resp[MAX_RESP], buf[MAX_RESP];
@@ -753,6 +820,7 @@ int selftest_ui_state(void) {
     fails += selftest_touch_verbs();
     fails += selftest_card_blank_tap();
     fails += selftest_light_startle();
+    fails += selftest_setup_remote_finger();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

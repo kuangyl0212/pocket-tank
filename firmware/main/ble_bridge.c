@@ -566,10 +566,11 @@ void ble_bridge_poll(tank_t *t) {
     /* EVT (Task F1 commit 2): ui snapshot - one frame on any change, a 1 s
        heartbeat while unchanged; the rest is quiet. */
     if (s_evt_notify) {
-        char line[96];
+        char line[176];
         const char *modal = render_give_modal_step(t) != RENDER_GM_OFF ? "give" : "";
+        setup_view_t sv; setup_view_get(&sv);
         const int len = ble_event_ui_step(&s_evt_ui, touch_port_selected(), t->tool, modal,
-                        touch_port_battery(), touch_port_touch_lock(), t->night,
+                        touch_port_battery(), touch_port_touch_lock(), t->night, &sv,
                         esp_timer_get_time(), line, (int)sizeof line);
         if (len > 0) {
             if (net_remote_active()) remote_evt_reply(line, len);
