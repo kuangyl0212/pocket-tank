@@ -74,6 +74,11 @@ non-numeric, missing or out-of-range pair replies `UI|err|bad_arg`.
 (`bad_arg`); an off-glass point likewise. While a card is open the drag stroke
 never reaches the water.
 
+While a setup page is active, the finger verbs route to `setup_touch()` (the same
+rule as the real panel touch port): `press` / `drag` / `release` feed the
+wizard's finger down / move / lift, `tap` is one quick press + release, and
+`knock` is swallowed. Coordinates stay the 0..239 panel pair.
+
 `ui card <x> <y>` routes the point to the card-button chain only. Reply:
 
 - hit:   `{"hit":1,"act":<code>,"btn":"<name>"}` — `code` is one of the
@@ -105,11 +110,12 @@ board executes them directly, with no local burst counting.
 | `ui light`            | settle the manual lamp (the phone grouped the double tap)        | `{}` or `{"ignored":1}` |
 | `ui startle <x> <y>`  | spook the school at the mapped panel point                        | `{}` or `{"ignored":1}` |
 
-While a card is open (`sel >= 0`) or a tool is in hand (`tool != 0`) the glass
-belongs to that mode: both verbs are answered `{"ignored":1}` with `UI_OK` (no
-error, no log spam) and the lamp and school are left whole. This is the same
-card/tool judgement the `ui tap` card branch applies. Coordinates are parsed
-before the gate: a malformed `startle` still replies `bad_arg`.
+While a card is open (`sel >= 0`), a tool is in hand (`tool != 0`), or a setup
+page is active, the glass belongs to that mode: both verbs are answered
+`{"ignored":1}` with `UI_OK` (no error, no log spam) and the lamp and school are
+left whole. This is the same card/tool/setup judgement the `ui tap` card branch
+applies. Coordinates are parsed before the gate: a malformed `startle` still
+replies `bad_arg`.
 
 ## EVT: live ui state line
 

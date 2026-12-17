@@ -2,6 +2,7 @@
 #include "pt_screen.h"
 #include "ui_state.h"
 #include "touch_ui.h"
+#include "setup.h"
 #include "esp_timer.h"
 
 /* The companion App's synthetic panel tap (`ui touch <x> <y>`). The stub has
@@ -12,6 +13,7 @@
 bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (setup_active()) { setup_touch(t, (float)wx, (float)wy, true); setup_touch(t, (float)wx, (float)wy, false); return true; }
     tank_touch_press(t);
     tank_touch_drag(t, (float)wx, (float)wy);   /* one frame, finger down */
     tank_touch_tap(t, (float)wx, (float)wy);    /* release: the synthetic tap */
@@ -26,6 +28,7 @@ bool ui_port_panel_tap(tank_t *t, int panel_x, int panel_y) {
  * press / hold / release classification runs in the host selftests. */
 static touch_ui_t s_remote;
 static bool s_finger;
+static bool s_setup_finger;   /* the held finger belongs to a setup page: routes to setup_touch */
 static float s_wx, s_wy;
 static bool s_inited;
 static int s_last_act;
@@ -38,6 +41,7 @@ static void ensure_init(void) {
  * state, so a finger held when the link dropped cannot keep feeding the engine
  * after reconnect (review I2). */
 void ui_port_remote_reset(void) {
+    if (s_setup_finger) { s_setup_finger = false; setup_touch_cancel(); }
     touch_ui_reset(&s_remote);
     s_finger = false;
     s_wx = s_wy = 0.0f;
@@ -57,6 +61,7 @@ static void remote_clock(void) {
 bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (setup_active()) { s_setup_finger = true; setup_touch(t, (float)wx, (float)wy, true); return true; }
     ensure_init();
     remote_clock();
     touch_ui_begin(&s_remote, t, (float)wx, (float)wy);
@@ -68,6 +73,7 @@ bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y) {
 bool ui_port_panel_drag(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (s_setup_finger) { setup_touch(t, (float)wx, (float)wy, true); return true; }
     if (!s_finger) return false;
     ensure_init();
     remote_clock();
@@ -79,6 +85,7 @@ bool ui_port_panel_drag(tank_t *t, int panel_x, int panel_y) {
 bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (s_setup_finger) { s_setup_finger = false; setup_touch(t, (float)wx, (float)wy, false); return true; }
     if (!s_finger) return false;
     s_finger = false;
     ensure_init();
@@ -90,6 +97,7 @@ bool ui_port_panel_release(tank_t *t, int panel_x, int panel_y) {
 bool ui_port_panel_knock(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
+    if (setup_active()) return true;
     ensure_init();
     s_last_act = touch_ui_knock(&s_remote, t, (float)wx, (float)wy);
     return true;
@@ -119,7 +127,7 @@ int ui_port_selected_card(void) { ensure_init(); return touch_ui_selected(&s_rem
 bool touch_port_init(void) { return false; }
 bool touch_port_deep_sleep(void) { return false; }
 void touch_port_poll(tank_t *t) {
-    if (s_finger) {
+    if (s_finger && !s_setup_finger) {
         remote_clock();
         touch_ui_move(&s_remote, t, s_wx, s_wy);
     }

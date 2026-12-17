@@ -1370,6 +1370,10 @@ static void setup_touch_in(tank_t *t, float x, float y, bool down) {
     s_down = down;
 }
 
+void setup_touch_cancel(void) {   /* the finger is gone (link drop): lift it without activating anything */
+    s_down = false; s_px = 0.0f; s_py = 0.0f; s_spun = false; s_wh = 0; s_st_press = false; s_st_axis = 0;
+}
+
 /* ---- drawing ---- */
 static void text_c(uint16_t *fb, int stride, int cx, int y, int scale, uint32_t rgb, const char *s) {
     render_text(fb, stride, cx - render_text_w(s, scale) / 2, y, scale, rgb, s);

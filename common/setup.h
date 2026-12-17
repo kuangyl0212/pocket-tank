@@ -188,6 +188,8 @@ int  setup_page(void);                   /* SETUP_PG_* while active */
  * wheel and a vertical drag spins the focused letter (SETUP_SPIN_PX of travel
  * per step; a press on a letter picks it first, unless THE LETTER HOLD keeps it). */
 void setup_touch(tank_t *t, float x, float y, bool down);
+/* the finger is gone (link drop): lift it without activating anything. */
+void setup_touch_cancel(void);
 /* THE WHEEL'S FEEL (0.4.2, setup.c): a drag from anywhere on the dial turns the focused letter once it has moved
  * slop_px up or down; for hold_ms after the finger last changed a letter, a press on the row stays on that letter if it
  * lands within reach_px of it (999 = the whole row). -1 = keep. Not saved (director `wheel`). */
