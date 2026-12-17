@@ -52,6 +52,7 @@ bool ui_port_panel_press(tank_t *t, int panel_x, int panel_y) {
     int wx, wy;
     if (!pt_panel_to_world(panel_x, panel_y, &wx, &wy)) return false;
     if (setup_active()) { s_setup_finger = true; setup_touch(t, (float)wx, (float)wy, true); return true; }
+    s_setup_finger = false;   /* a setup exit while the finger was held must not divert this release */
     ensure_init();
     touch_ui_begin(&s_remote, t, (float)wx, (float)wy);
     s_finger = true;

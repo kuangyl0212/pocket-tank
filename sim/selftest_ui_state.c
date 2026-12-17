@@ -686,7 +686,25 @@ static int selftest_setup_remote_finger(void) {
     ui_state_dispatch(&S, "startle 120 120", resp, sizeof resp, &page, &err);
     CHECK(strstr(resp, "\"ignored\":1") != NULL, "setup finger: startle ignored during setup");
 
-    setup_cancel(&S);
+    /* --- post-setup: taps revert to the water/tool page; no setup state leaks across --- */
+
+    /* (a) a finger held across an external exit: setup_cancel while the press is
+     * conceptually still down. The next inactive-page press must not leave a stale
+     * setup flag that diverts the following release into the setup branch. */
+    ui_state_dispatch(&S, "press 120 120", resp, sizeof resp, &page, &err);   /* setup finger down */
+    setup_cancel(&S);                                                          /* external exit, held */
+    ui_state_dispatch(&S, "press 120 120", resp, sizeof resp, &page, &err);   /* inactive page: water press */
+    CHECK(S.press_known, "post-cancel: water press reaches the engine");
+    ui_state_dispatch(&S, "release 120 120", resp, sizeof resp, &page, &err);
+    /* the release must clear the finger: a further drag is rejected, not fed to a stuck press */
+    int rc = ui_state_dispatch(&S, "drag 121 130", resp, sizeof resp, &page, &err);
+    CHECK(rc != UI_OK && !S.drag_active, "post-cancel: release clears the finger; no stuck drag");
+
+    /* (b) a plain blank tap after cancel goes to the water tap, not the setup path */
+    int wx, wy; pt_panel_to_world(120, 120, &wx, &wy);
+    ui_state_dispatch(&S, "tap 120 120", resp, sizeof resp, &page, &err);
+    CHECK((int)S.tap_x == wx && (int)S.tap_y == wy, "post-cancel: blank tap reaches the water tap");
+
     return fails - start;
 }
 
