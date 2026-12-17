@@ -154,6 +154,23 @@ bool setup_place_live(void);             /* ... and its piece has been changed o
 int  setup_item(void);                   /* the placement page's SD item (-1 = none) */
 int  setup_fish(void);                   /* the fish the current page is about (-1 = none) */
 void setup_cancel(tank_t *t);            /* drop the pages; the save still says pending */
+/* THE SETUP VIEW (companion native mirror): the wizard's own state as one
+ * plain struct, exported for the App snapshot and re-injected from it. The
+ * wizard's own pages are 0..SETUP_PG_N-1; any other flow (rename, birth,
+ * lab, place, about...) exports page -1. */
+typedef struct setup_view {
+    int16_t  page;          /* SETUP_PG_* 0..SETUP_PG_N-1 while exportable; -1 = not a wizard page */
+    int8_t   slot;          /* name pages: the wheel slot 0..FISH_NAME_MAX-1 */
+    uint8_t  kbd;           /* SETUP_KBD_WHEEL / _GRID / _PAGES */
+    uint8_t  typed;         /* 1 once the keeper typed over the default name */
+    uint8_t  kb_page;       /* 0 = A-M, 1 = N-Z */
+    uint8_t  can_undo;      /* body/fins: ROLL reads UNDO */
+    uint8_t  st_axis;       /* the stretch handle a press holds: 0 none, 1 length/tail, 2 top, 3 bottom */
+    uint32_t note_until_ms; /* tank-clock ms until "SAME AS ITS BODY" is shown; 0 = off */
+} setup_view_t;
+
+void setup_view_get(setup_view_t *out);
+void setup_view_put(tank_t *t, const setup_view_t *v);
 /* the name page's two REJECTED designs of 2026-09-13, kept to be shown (the
  * episode 6 shoot; director `kbd`): 1 = the first cut, a 7 x 4 grid of 46 x 34
  * px keys on a panel with BACK / NEXT under it ("rarely" hittable, DEL kept

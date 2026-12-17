@@ -493,6 +493,16 @@ ui-state-test:
 	$(CC) $(UI_STATE_CFLAGS) -DUI_STATE_STANDALONE_MAIN $(UI_STATE_SRCS) -o build/ui-state-test -lm -lpthread
 	./build/ui-state-test
 
+# Task 1: the setup view DTO export/import (common/setup.c). Plain gcc, no SDL:
+# the same common engine + sim port stubs as the ui-state test; selftest_setup_view.c
+# provides its own main (page export, re-import pixel parity, clock-based note).
+SETUP_VIEW_SRCS := $(filter-out selftest_ui_state.c,$(UI_STATE_SRCS)) selftest_setup_view.c
+
+setup-view-test:
+	@mkdir -p build
+	$(CC) $(UI_STATE_CFLAGS) $(SETUP_VIEW_SRCS) -o build/setup-view-test -lm -lpthread
+	./build/setup-view-test
+
 # Task F1: the bare-glass touch semantic core (common/touch_ui.c). Plain gcc, no
 # SDL: the same common engine + sim port stubs as the ui-state test; a
 # -DTOUCH_UI_STANDALONE_MAIN main runs the card buttons, fish/visitor/critter
@@ -569,4 +579,4 @@ brain-reply-test:
 
 -include $(OBJS:.o=.d)
 
-.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test remote-ring-test remote-send-test ble-event-test companion-ui-test ui-state-test touch-ui-test wifi-console-test net-llm-test brain-token-test brain-status-test brain-reply-test
+.PHONY: check check-all check-nomodel check-cuts-control check-crit-cuts-control check-mix-control audit044-findings clean snapshot-test ble-tank-sched-test tank-frame-test remote-ring-test remote-send-test ble-event-test companion-ui-test ui-state-test setup-view-test touch-ui-test wifi-console-test net-llm-test brain-token-test brain-status-test brain-reply-test
