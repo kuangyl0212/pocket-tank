@@ -452,6 +452,13 @@ remote-send-test:
 	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/net_remote_send_host.c -o build/remote-send-test
 	./build/remote-send-test
 
+# Reply-line TX ring of the Wi-Fi companion link: a tick's burst (reply + STAT
+# + EVT ui) must survive a busy control slot without losing a line.
+remote-txq-test:
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -I../firmware/main ../firmware/host_test/remote_txq_host.c ../firmware/main/remote_txq.c -o build/remote-txq-test
+	./build/remote-txq-test
+
 # Task 1: the compact BLE event lines (sd/nt/nx) and the notice heartbeat state
 # machine. Plain gcc, no SDL: firmware/main/ble_event.c beside its host test.
 ble-event-test:
