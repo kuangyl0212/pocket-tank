@@ -63,4 +63,10 @@ int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *m
                        bool pill, bool lock, bool night, const setup_view_t *setup,
                        int64_t now_us, char *buf, int cap);
 
+/* EVT（notice / ui）什么时候推：BLE 有订阅者，或 Wi-Fi TCP 处于 READY。
+ * STAT 用的就是这条口径（ble_bridge.c:536）。 */
+static inline bool ble_event_stream_on(bool ble_subscribed, bool remote_active) {
+    return ble_subscribed || remote_active;
+}
+
 #endif

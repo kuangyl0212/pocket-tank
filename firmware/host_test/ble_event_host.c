@@ -97,6 +97,12 @@ int main(void) {
 
     test_sound(&fails);
 
+    /* EVT stream gate: BLE subscriber OR an active Wi-Fi companion link. */
+    CHECK(ble_event_stream_on(true, false), "evt gate: BLE only");
+    CHECK(ble_event_stream_on(false, true), "evt gate: Wi-Fi only");
+    CHECK(ble_event_stream_on(true, true), "evt gate: both");
+    CHECK(!ble_event_stream_on(false, false), "evt gate: no transport");
+
     if (fails) { printf("ble_event_host FAIL (%d)\n", fails); return 1; }
     printf("ble_event_host PASS\n");
     return 0;

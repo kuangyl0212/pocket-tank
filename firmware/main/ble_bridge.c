@@ -553,8 +553,10 @@ void ble_bridge_poll(tank_t *t) {
     }
 
     /* EVT (Task 2): notice snapshots - the step machine emits an up frame on
-       change, a 1 s heartbeat while up, and one gone frame; the rest is quiet. */
-    if (s_evt_notify) {
+       change, a 1 s heartbeat while up, and one gone frame; the rest is quiet.
+       EVT 与 STAT 同口径：BLE 订阅者或 Wi-Fi READY 二者其一（EVT 是 App 画
+       setup 页 / 公告的唯一来源，纯 Wi-Fi 连接时不能等 BLE 订阅位）。 */
+    if (ble_event_stream_on(s_evt_notify, net_remote_active())) {
         char line[96];
         const int len = ble_event_notice_step(&s_evt_notice, notice_current(),
                                               esp_timer_get_time(), line, (int)sizeof line);
@@ -565,8 +567,9 @@ void ble_bridge_poll(tank_t *t) {
     }
 
     /* EVT (Task F1 commit 2): ui snapshot - one frame on any change, a 1 s
-       heartbeat while unchanged; the rest is quiet. */
-    if (s_evt_notify) {
+       heartbeat while unchanged; the rest is quiet. 门控同 STAT：BLE 订阅者或
+       Wi-Fi READY 二者其一。 */
+    if (ble_event_stream_on(s_evt_notify, net_remote_active())) {
         char line[176];
         const char *modal = render_give_modal_step(t) != RENDER_GM_OFF ? "give" : "";
         setup_view_t sv; setup_view_get(&sv);
