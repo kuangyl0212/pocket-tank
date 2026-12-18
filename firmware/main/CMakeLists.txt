@@ -23,7 +23,7 @@ endif()
 # with CONFIG_POCKET_TANK_REMOTE (the Wi-Fi companion image); every other image
 # links the stub so the BLE console, director and bridge are unchanged.
 if(CONFIG_POCKET_TANK_REMOTE)
-    list(APPEND SRCS net_remote.c remote_ring.c)
+    list(APPEND SRCS net_remote.c remote_ring.c remote_txq.c)
 else()
     list(APPEND SRCS net_remote_stub.c)
 endif()

@@ -60,6 +60,7 @@
 #include "ble_tank_frame.h"
 #include "ble_tank.h"
 #include "remote_ring.h"
+#include "remote_txq.h"
 #include "net_remote_send.h"
 #include "board_identity.h"
 
@@ -113,7 +114,6 @@
 #define REMOTE_PRIO           7
 #define REMOTE_CORE           1
 
-#define TX_SLOTS 2
 #define TX_CAP   2176                 /* one UI response (<= UI_RESP_CAP 2048) fits a slot */
 #define SNAP_CAP TANK_SNAPSHOT_FRAME_CAP
 /* Incoming frames are AUTH(32) / LINE(<= REMOTE_LINE_CAP) / PING(0): the RX
@@ -143,9 +143,12 @@ extern int  net_port_internal_free(void);
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static remote_lines_t s_lines;
 
-static char  *s_tx[TX_SLOTS];
-static int    s_tx_len[TX_SLOTS];
-static int    s_tx_head, s_tx_count;
+/* Reply lines queued for the Wi-Fi client: REMOTE_TXQ_SLOTS (8) slots, same depth as the
+ * RX line ring. One tank poll can push a reply, the 1 Hz STAT and the 1 Hz EVT ui in the
+ * same tick; the old 2-slot ring evicted/dropped them behind the single control pending
+ * slot. Protected by s_mux (push in net_remote_reply, take in drain_tx). */
+static remote_txq_t s_txq;
+static char *s_tx_bufs[REMOTE_TXQ_SLOTS];
 
 /* One resumable frame mid-flight. When the socket buffer fills, the partial
  * frame is kept here with its offset and resumed on the next writable round
@@ -269,16 +272,7 @@ void net_remote_reply(const char *s, int n) {
     while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r')) len--;
     if (len <= 0) return;
     portENTER_CRITICAL(&s_mux);
-    if (s_tx_count == TX_SLOTS) {                 /* drop oldest */
-        s_tx_head = (s_tx_head + 1) % TX_SLOTS;
-        s_tx_count--;
-    }
-    int slot = (s_tx_head + s_tx_count) % TX_SLOTS;
-    int copy = len < TX_CAP - 1 ? len : TX_CAP - 1;
-    memcpy(s_tx[slot], s, (size_t)copy);
-    s_tx[slot][copy] = '\0';
-    s_tx_len[slot] = copy;
-    s_tx_count++;
+    remote_txq_push(&s_txq, s, len);
     portEXIT_CRITICAL(&s_mux);
 }
 
@@ -409,8 +403,7 @@ static void session_reset_locked(void) {
     s_rx_len = 0;
     /* Drop anything queued for the dead session: a reconnect must not see a
      * previous reply line or snapshot frame. */
-    s_tx_head = 0;
-    s_tx_count = 0;
+    remote_txq_init(&s_txq, s_tx_bufs, REMOTE_TXQ_SLOTS, TX_CAP);
     s_snap_pending = false;
     /* Drop the mid-flight frames on session reset: a reconnect must not resume
      * a frame staged for the old client. */
@@ -492,14 +485,15 @@ static void close_client(const char *reason) {
  * hit. Returns false after that close. */
 static bool drain_tx(void) {
     for (;;) {
+        const char *line = NULL;
+        int len = 0;
+        bool got;
         portENTER_CRITICAL(&s_mux);
-        if (s_tx_count == 0) { portEXIT_CRITICAL(&s_mux); return true; }
-        int slot = s_tx_head;
-        char *line = s_tx[slot];
-        int len = s_tx_len[slot];
-        s_tx_head = (s_tx_head + 1) % TX_SLOTS;
-        s_tx_count--;
+        /* A busy control slot (a frame still in flight) leaves the queued line in the
+         * ring: the old code popped it, got SEND_DROP from stage_frame and lost it. */
+        got = remote_txq_take(&s_txq, !s_pend_ctrl.on, &line, &len);
         portEXIT_CRITICAL(&s_mux);
+        if (!got) return true;
         size_t w = 0;
         int res = stage_frame(&s_pend_ctrl, RT_LINE, (const uint8_t *)line, (uint16_t)len, &w);
         if (res == SEND_OK) {
@@ -688,7 +682,7 @@ static void remote_task(void *arg) {
 
         bool tx_pending, snap_pending, pend_pending;
         portENTER_CRITICAL(&s_mux);
-        tx_pending = s_tx_count > 0;
+        tx_pending = remote_txq_count(&s_txq) > 0;
         snap_pending = s_snap_pending;
         portEXIT_CRITICAL(&s_mux);
         pend_pending = s_pend.on || s_pend_ctrl.on;
@@ -738,7 +732,7 @@ static void remote_task(void *arg) {
              * or a frame that keeps creeping deeper before the overflow trips. */
             int stk_bytes = (int)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));
             ESP_LOGI(TAG, "remote: st=%d rx=%zu sel=%d tx=%d snap=%d lfd=%d cfd=%d drop=%d sfail=%d cfail=%d wnd=%d prod=%u tcp=%u ble=%u ovr=%u stk=%d pub/s=%.1f drain/s=%.1f",
-                     s_state, s_rx_len, sel, s_tx_count, snap_pending, s_listen, s_client,
+                     s_state, s_rx_len, sel, remote_txq_count(&s_txq), snap_pending, s_listen, s_client,
                      s_line_drop + s_snap_drop, s_snap_fail, s_ctrl_fail,
                      CONFIG_LWIP_TCP_WND_DEFAULT,
                      (unsigned)s_snap_prod, (unsigned)s_snap_tcp,
@@ -889,11 +883,14 @@ void net_remote_start(void) {
     if (!s_pend.buf) s_pend.buf = malloc(PEND_CAP);
     s_pend_ctrl.buf = heap_caps_malloc(PEND_CTRL_CAP, MALLOC_CAP_SPIRAM);
     if (!s_pend_ctrl.buf) s_pend_ctrl.buf = malloc(PEND_CTRL_CAP);
-    for (int i = 0; i < TX_SLOTS; i++) {
-        s_tx[i] = heap_caps_malloc(TX_CAP, MALLOC_CAP_SPIRAM);
-        if (!s_tx[i]) s_tx[i] = malloc(TX_CAP);
+    for (int i = 0; i < REMOTE_TXQ_SLOTS; i++) {
+        s_tx_bufs[i] = heap_caps_malloc(TX_CAP, MALLOC_CAP_SPIRAM);
+        if (!s_tx_bufs[i]) s_tx_bufs[i] = malloc(TX_CAP);
     }
-    if (!s_snap[0] || !s_snap[1] || !s_snap_tx || !s_pend.buf || !s_pend_ctrl.buf || !s_tx[0] || !s_tx[1]) {
+    remote_txq_init(&s_txq, s_tx_bufs, REMOTE_TXQ_SLOTS, TX_CAP);
+    bool tx_ok = true;
+    for (int i = 0; i < REMOTE_TXQ_SLOTS; i++) if (!s_tx_bufs[i]) tx_ok = false;
+    if (!s_snap[0] || !s_snap[1] || !s_snap_tx || !s_pend.buf || !s_pend_ctrl.buf || !tx_ok) {
         s_failed = true;
         ESP_LOGW(TAG, "remote: buffer alloc failed, transport off");
         return;
