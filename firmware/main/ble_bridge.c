@@ -17,6 +17,7 @@
  * boot log are untouched.
  */
 #include "ble_bridge.h"
+#include "board_identity.h"
 
 #include "audio_port.h"
 #include "sounds.h"
@@ -310,7 +311,7 @@ static void adv_start(void) {
     ap.disc_mode = BLE_GAP_DISC_MODE_GEN;
     ap.itvl_min = ap.itvl_max = 160;                               /* 100 ms: adv-only radio events stay off the render budget */
     rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &ap, gap_event, NULL);
-    if (rc == 0) ESP_LOGI(TAG, "ble: PocketReef adv ok");
+    if (rc == 0) ESP_LOGI(TAG, "ble: %s adv ok", pt_companion_name());
     else ESP_LOGW(TAG, "ble: adv start rc %d", rc);
 }
 
@@ -450,7 +451,7 @@ void ble_bridge_start(void) {
     ble_store_config_init();
     ble_svc_gap_init();
     ble_svc_gatt_init();
-    ble_svc_gap_device_name_set("PocketReef");
+    ble_svc_gap_device_name_set(pt_companion_name());
     int rc = ble_gatts_count_cfg(gatt_svcs);
     if (rc == 0) rc = ble_gatts_add_svcs(gatt_svcs);
     int rc_start = -1;

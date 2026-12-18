@@ -70,12 +70,12 @@ async def main():
         found = await BleakScanner.discover(timeout=8.0, return_adv=True)
         for _addr, (d, adv) in found.items():
             uids = [u.lower() for u in (adv.service_uuids or [])]
-            if NUS in uids or (d.name or "").startswith("PocketReef"):
+            if NUS in uids or (d.name or "").startswith("CyberTank"):
                 dev = d
                 break
         if dev:
             break
-    check("scan finds PocketReef", dev is not None, dev.address if dev else "no ad in 3x8s")
+    check("scan finds CyberTank", dev is not None, dev.address if dev else "no ad in 3x8s")
     if dev is None:
         print("BLE PROBE FAIL (2)")
         sys.exit(1)

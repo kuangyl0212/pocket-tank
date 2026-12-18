@@ -51,7 +51,7 @@ CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256
-CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="PocketReef"
+CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME="CyberTank"
 # A5 tuning: tank renders on core 0, so the BT stack lives on core 1;
 # controller/host RAM trimmed to the adv+1-conn minimum, host heap to PSRAM.
 CONFIG_BT_CTRL_BLE_MAX_ACT=2

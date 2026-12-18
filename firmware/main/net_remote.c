@@ -61,6 +61,7 @@
 #include "ble_tank.h"
 #include "remote_ring.h"
 #include "net_remote_send.h"
+#include "board_identity.h"
 
 #ifndef CONFIG_POCKET_TANK_REMOTE_PORT
 #define CONFIG_POCKET_TANK_REMOTE_PORT 8266
@@ -773,9 +774,8 @@ static void remote_task(void *arg) {
                 s_client = c;
                 s_state_us = esp_timer_get_time();
                 char hello[96];
-                int hl = snprintf(hello, sizeof hello,
-                                  "{\"v\":1,\"name\":\"PocketReef\",\"port\":%d}",
-                                  CONFIG_POCKET_TANK_REMOTE_PORT);
+                int hl = pt_hello_json(hello, sizeof hello, CONFIG_POCKET_TANK_REMOTE_PORT);
+                if (hl < 0) { close_client("hello-err"); continue; }
                 size_t hw = 0;
                 int hrc = stage_frame(&s_pend_ctrl, RT_HELLO, (const uint8_t *)hello, (uint16_t)hl, &hw);
                 ESP_LOGI(TAG, "remote: hello stage res=%d w=%u", hrc, (unsigned)hw);  /* temp diagnostic */
