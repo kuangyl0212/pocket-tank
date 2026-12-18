@@ -10,7 +10,9 @@
  * B. R21 raw parse: SSIDs with spaces survive untrimmed, the password is the
  *    remainder verbatim, a double space before pass= does not crash, a missing
  *    pass= is bad-args.
- * C. Scan streams rows and ends with the WIFI|scan|done|0 terminator.
+ * C. Scan streams rows and ends with the WIFI|scan|done|0 terminator; a
+ *    crowded street (12 APs) hands every row over in batches, because the
+ *    reply rings hold 8 lines and a single burst of 12 + done lost rows.
  * D. Join says connecting, then connected|<ip>; status reports the IP and the
  *    saved network (never the password); off says WIFI|off.
  */
@@ -33,6 +35,7 @@ int  net_port_sim_clock_sync_taken(void);
 void net_port_sim_set_internal_free(int bytes);
 void net_sim_empty_scan(void);
 void net_sim_default_scan(void);
+void net_sim_see(const char *const *names, int n);
 void net_sim_advance(float dt);
 void net_sim_off_fail(bool fail);
 int  net_port_sim_off_calls(void);
@@ -58,6 +61,35 @@ static bool has_line(const char *prefix) {
 static bool console(const char *line) {
     sink_reset();
     return wifi_console_handle(line, sink, NULL);
+}
+
+/* A finished scan hands its list over across several polls; keep polling until
+ * the terminator lands (or the budget runs out). Returns the poll count. */
+static int poll_scan_until_done(int max_calls) {
+    for (int c = 0; c < max_calls; c++) {
+        wifi_console_poll(sink, NULL);
+        if (has_line("WIFI|scan|done|0")) return c + 1;
+    }
+    return max_calls;
+}
+
+/* The firmware's reply rings (ble_bridge.c BLE_BRIDGE_SLOTS, remote_ring.h
+ * REMOTE_LINE_SLOTS) hold 8 lines and drop the oldest on overflow. The console
+ * drains one batch per tick, so the ring is emptied (delivered to the phone)
+ * between polls: this models exactly that and counts every line that would
+ * have been dropped inside a single batch. */
+#define RING_SLOTS 8
+static char g_ring[RING_SLOTS][LINE_CAP];
+static int  g_ring_n;
+static int  g_ring_drops;
+static void ring_reset(void) { g_ring_n = 0; g_ring_drops = 0; }
+static void ring_push(const char *line) {
+    if (g_ring_n == RING_SLOTS) {
+        memmove(g_ring[0], g_ring[1], (RING_SLOTS - 1) * LINE_CAP);
+        g_ring_n--;
+        g_ring_drops++;
+    }
+    snprintf(g_ring[g_ring_n++], LINE_CAP, "%s", line);
 }
 
 int main(void) {
@@ -111,7 +143,7 @@ int main(void) {
     sink_reset();
     CHECK(console("wifi scan"), "scan: consumed");
     net_sim_advance(1.5f);
-    wifi_console_poll(sink, NULL);
+    CHECK(poll_scan_until_done(20) >= 1, "scan: drained within the poll budget");
     CHECK(has_line("WIFI|scan|"), "scan: at least one AP row");
     CHECK(has_line("WIFI|scan|done|0"), "scan: done terminator WIFI|scan|done|0");
 
@@ -208,6 +240,42 @@ int main(void) {
     CHECK(has_line("WIFI|scan|done|0"), "scan: an empty scan still sends done|0");
     net_sim_default_scan();
 
+    /* ---------- H2. a crowded street: 12 APs, batched, not one lost ----------
+     * The reply rings that carry these lines hold 8 slots (ble_bridge.c
+     * BLE_BRIDGE_SLOTS, remote_ring.h REMOTE_LINE_SLOTS). A single burst of
+     * 12 rows + done|0 overflowed them, the drop marker then pushed out even
+     * more, and the phone showed 6 rows however many the board had found. */
+    static const char *const CROWD[12] = {
+        "Crowd-01", "Crowd-02", "Crowd-03", "Crowd-04", "Crowd-05", "Crowd-06",
+        "Crowd-07", "Crowd-08", "Crowd-09", "Crowd-10", "Crowd-11", "Crowd-12",
+    };
+    net_sim_see(CROWD, 12);
+    sink_reset();
+    CHECK(console("wifi scan"), "crowded: scan consumed");
+    net_sim_advance(1.5f);
+    int crowd_rows = 0, worst_tick = 0, crowd_ticks = 0, crowd_drops = 0;
+    bool crowd_done = false;
+    while (!crowd_done && crowd_ticks < 20) {
+        const int before = s_n;
+        ring_reset();
+        wifi_console_poll(sink, NULL);
+        crowd_ticks++;
+        if (s_n - before > worst_tick) worst_tick = s_n - before;
+        for (int i = before; i < s_n; i++) {
+            ring_push(s_lines[i]);
+            if (!strcmp(s_lines[i], "WIFI|scan|done|0")) crowd_done = true;
+            else if (!strncmp(s_lines[i], "WIFI|scan|", 10)) crowd_rows++;
+        }
+        crowd_drops += g_ring_drops;
+    }
+    CHECK(crowd_rows == 12, "crowded: all 12 AP rows reach the app (a 12-row burst left 6 after the 8-line ring)");
+    CHECK(crowd_drops == 0, "crowded: not one line overflows the 8-line reply ring the phone drains");
+    CHECK(crowd_done, "crowded: the terminator still closes the list");
+    CHECK(worst_tick <= 8, "crowded: no single poll floods the 8-line reply ring");
+    CHECK(crowd_ticks >= 2, "crowded: the list is handed over in batches, not one burst");
+    CHECK(s_n > 0 && !strcmp(s_lines[s_n - 1], "WIFI|scan|done|0"), "crowded: done|0 is the last line on the wire");
+    net_sim_see(NULL, 0);
+
     /* ---------- I. disconnected status IP sentinel ---------- */
     sink_reset();
     CHECK(console("wifi off"), "off: consumed (status case)");
@@ -227,7 +295,7 @@ int main(void) {
     CHECK(console("wifi scan"), "scan: refused a second time");
     CHECK(has_line("WIFI|fail|timeout"), "busy: second scan -> fail|timeout");
     net_sim_advance(1.5f);
-    wifi_console_poll(sink, NULL);
+    poll_scan_until_done(20);
     CHECK(has_line("WIFI|scan|done|0"), "busy: the original scan still completes (job not overwritten)");
 
     /* ---------- K. async off (fix round 2): the teardown runs on the worker, the handle returns at once ---------- */

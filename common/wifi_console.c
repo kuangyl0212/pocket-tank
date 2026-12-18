@@ -18,6 +18,7 @@
 enum { JOB_NONE, JOB_SCAN, JOB_JOIN, JOB_OFF };
 static int  s_job;
 static bool s_ram_ok;
+static int  s_scan_at = -1;           /* next scan row to hand over; -1 = no list in flight */
 
 static void say(wifi_console_out_fn out, void *ctx, const char *line) {
     if (out && line) out(line, ctx);
@@ -76,6 +77,7 @@ static void cmd_scan(wifi_console_out_fn out, void *ctx) {
     if (busy()) { say(out, ctx, "WIFI|fail|timeout"); return; }
     if (!net_port_has_radio()) { say(out, ctx, "WIFI|fail|no-radio"); return; }
     s_job = JOB_SCAN;
+    s_scan_at = -1;                                  /* a fresh list starts at the top */
     net_port_scan_start();
 }
 
@@ -149,15 +151,32 @@ bool wifi_console_handle(const char *line, wifi_console_out_fn out, void *ctx) {
     return true;
 }
 
+/* The lines these jobs emit travel through reply rings that hold 8 slots each
+ * (ble_bridge.c BLE_BRIDGE_SLOTS, remote_ring.h REMOTE_LINE_SLOTS) and drop the
+ * oldest on overflow. A finished scan used to hand its whole list over in ONE
+ * poll: a full street (NET_SCAN_MAX = 12) pushed 12 rows + done|0 + the
+ * "(dropped lines)" marker through 8 slots, and the phone showed 6 rows however
+ * many the board had found. Hand the list over SCAN_ROWS_PER_POLL rows per poll
+ * instead; 2 + the terminator stay well inside the ring, and the terminator
+ * keeps its place at the end of the list. */
+#define SCAN_ROWS_PER_POLL 2
+
 static void drain_scan(wifi_console_out_fn out, void *ctx) {
     net_ap_t aps[NET_SCAN_MAX];
-    int n = net_port_scan_results(aps, NET_SCAN_MAX);
-    for (int i = 0; i < n; i++) {
+    const int n = net_port_scan_results(aps, NET_SCAN_MAX);
+    if (s_scan_at < 0 || s_scan_at > n) s_scan_at = 0;
+    int end = s_scan_at + SCAN_ROWS_PER_POLL;
+    if (end > n) end = n;
+    for (int i = s_scan_at; i < end; i++) {
         char line[128];
         snprintf(line, sizeof line, "WIFI|scan|%.32s|%d|%s", aps[i].ssid, aps[i].rssi, aps[i].secured ? "wpa" : "open");
         say(out, ctx, line);
     }
-    say(out, ctx, "WIFI|scan|done|0");                /* R21 terminator: arity-4, harmless to today's parser */
+    s_scan_at = end;
+    if (s_scan_at >= n) {
+        s_scan_at = -1;                               /* the list is out: the job can end */
+        say(out, ctx, "WIFI|scan|done|0");            /* R21 terminator: arity-4, harmless to today's parser */
+    }
 }
 
 static void drain_join(wifi_console_out_fn out, void *ctx) {
@@ -183,11 +202,15 @@ void wifi_console_poll(wifi_console_out_fn out, void *ctx) {
     if (s_job == JOB_SCAN) {
         const int st = net_port_scan_state();
         if (st == NET_BUSY) return;
-        s_job = JOB_NONE;
         if (st == NET_FAILED) {
+            s_job = JOB_NONE;
+            s_scan_at = -1;
             char line[40]; snprintf(line, sizeof line, "WIFI|fail|%s", wifi_console_reason(net_port_fail_reason()));
             say(out, ctx, line);
-        } else drain_scan(out, ctx);
+        } else {
+            drain_scan(out, ctx);                     /* one batch per poll; the job holds until the list is out */
+            if (s_scan_at < 0) s_job = JOB_NONE;
+        }
     } else if (s_job == JOB_JOIN) {
         const int st = net_port_connect_state();
         if (st == NET_BUSY) return;
