@@ -18,7 +18,7 @@
  *
  * The API is platform-independent: the device binding (net_llm_esp.c, the
  * CONFIG_POCKET_TANK_WIFI build) fills the seam; the host gate installs a fake.
- * The no-radio shipping build links net_llm_stub.c, which answers no-wifi /
+ * The no-radio stub (`PT_SM_WIFI=0`) / hosted build links net_llm_stub.c, which answers no-wifi /
  * bad-args and never references the radio or the HTTP client.
  */
 #ifndef NET_LLM_H

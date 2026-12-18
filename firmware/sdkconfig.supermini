@@ -4,8 +4,12 @@
 # is the plain tank (no model partition, common/advisor.c's rules drive the
 # fish). Display/geometry: display_port_st7789_supermini.c + pt_screen.c.
 #
-#   idf.py -B build-supermini \
-#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini" build
+# This file is the board base, layered after sdkconfig.defaults. The standard
+# build adds sdkconfig.supermini-wifi on top (the S3 station). The plain chain
+# below is the PT_SM_WIFI=0 stub (bench / regression only).
+#
+#   idf.py -B build-smwifi build                 # default: station overlay in
+#   PT_SM_WIFI=0 idf.py -B build-smstub build   # no-radio stub
 
 # ---- flash: 4 MB, QIO ----
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
@@ -37,11 +41,12 @@ CONFIG_POCKET_TANK_AUDIO_ES8311=n
 #      The setup/shop/settings state machines still tick and save (Task 5). ----
 CONFIG_POCKET_TANK_COMPANION_UI=y
 
-# ---- no radio: no Wi-Fi, no update page, no tank link, no internet time.
-#      (the 4 MB image has no room for the stack, and this board has no use for it)
+# ---- radio base: this key stands only in the PT_SM_WIFI=0 stub chain. The
+#      standard wifi overlay clears it (NO_RADIO=n) and compiles the station.
 CONFIG_POCKET_TANK_NO_RADIO=y
 
-# ---- BLE (NimBLE): the companion-app console bridge (Wi-Fi stays off) ----
+# ---- BLE (NimBLE): the companion-app console bridge; in the standard build it
+#      runs concurrent with the Wi-Fi station (software coexistence, overlay). ----
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1

@@ -89,7 +89,7 @@ verb family on its own side before running it.
 ## Build split
 
 The chat code compiles only in the radio build (`CONFIG_POCKET_TANK_WIFI`). The
-shipping no-radio / hosted build links a stub: a recognized `llm url|key|model|show`
+stub (`PT_SM_WIFI=0`) / hosted build links a stub: a recognized `llm url|key|model|show`
 or a non-empty `chat` answers `CHAT|err|no-wifi`, and an unknown `llm` subverb or
 empty `chat` text answers `CHAT|err|bad-args` — same classification as the core,
 never silence, never a link into the radio or HTTP code.

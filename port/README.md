@@ -26,14 +26,15 @@ is no tap-to-feed. Adding a CST816 is the next step, not this one.
 
 ## Build
 
-ESP-IDF **v5.4.1** (not Arduino):
+ESP-IDF **v5.4.1** (not Arduino). The default build carries the Wi-Fi station
+overlay (`sdkconfig.supermini-wifi`); `PT_SM_WIFI=0` builds the no-radio stub:
 
 ```
 cd firmware
 idf.py set-target esp32s3
-idf.py -B build-supermini \
-  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.supermini" build
-idf.py -B build-supermini -p COMx flash monitor
+idf.py -B build-smwifi build                 # default: Wi-Fi station + TCP remote
+PT_SM_WIFI=0 idf.py -B build-smstub build   # no-radio stub (bench/regression)
+idf.py -B build-smwifi -p COMx flash monitor
 ```
 
 The console is the native USB (no UART chip): `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`.
@@ -55,7 +56,8 @@ Partition table: `partitions_supermini.csv` — 4 MB, `factory` 1.75 MB,
   headroom 256 KB, so the 2 MB PSRAM is enough.
 - `board_pins.h` — the `SM_*` block.
 - `sdkconfig.supermini` — 4 MB QIO flash, QUAD PSRAM (the FH4R2 is not octal),
-  USB console, no signing, no OTA, no radio.
+  USB console, no signing, no OTA; the base keeps the radio stubbed, and
+  `sdkconfig.supermini-wifi` (the default layer) compiles the S3 station.
 
 ## Panel tuning (first boot)
 

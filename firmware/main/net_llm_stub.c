@@ -1,4 +1,4 @@
-/* net_llm_stub.c — no-radio shipping build (CONFIG_POCKET_TANK_NO_RADIO / hosted).
+/* net_llm_stub.c — no-radio stub / hosted build (CONFIG_POCKET_TANK_NO_RADIO / hosted).
  *
  * The chat verbs are recognized so the controller always gets a plain answer,
  * never silence and never a link into the radio/HTTP code. A recognized verb

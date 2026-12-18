@@ -1,15 +1,13 @@
-# Task 13a: the on-demand Wi-Fi station variant of the SuperMini companion.
-# The shipping image is sdkconfig.supermini (CONFIG_POCKET_TANK_NO_RADIO=y, the
-# stub port: every `wifi` verb answers WIFI|fail|no-radio). This overlay is a
-# separate, opt-in build - it is NOT in the shipping defaults list:
+# The standard SuperMini station overlay, layered after sdkconfig.supermini in
+# every plain build. The station comes up behind the `wifi scan` / `wifi join`
+# console verbs; `wifi off` tears it back down. AUTOJOIN joins the saved network
+# at boot (CONFIG_POCKET_TANK_BRAIN_AUTOJOIN=y); the driver is preinit'd before BLE.
 #
-#   PT_SM_WIFI=1 idf.py -B build-smwifi build
-#   (the CMakeLists selects this overlay from the PT_SM_WIFI env var; the
-#   default idf.py invocation stays on the no-radio stub chain)
+#   idf.py -B build-smwifi build                    # default: this overlay in
+#   PT_SM_WIFI=0 idf.py -B build-smstub build      # no-radio stub, bench/regression
 #
-# The station also comes up behind the `wifi scan` / `wifi join` console verbs;
-# `wifi off` tears it back down. AUTOJOIN joins the saved network at boot
-# (CONFIG_POCKET_TANK_BRAIN_AUTOJOIN=y); the driver itself is preinit'd before BLE.
+# The TCP companion transport on the station IP (port 8266) comes up with the
+# station; BLE stays up as the fallback.
 
 # ---- radio selection: the S3's own station, not the stub ----
 CONFIG_POCKET_TANK_NO_RADIO=n

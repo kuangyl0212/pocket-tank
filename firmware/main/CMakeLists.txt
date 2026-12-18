@@ -14,7 +14,7 @@ if(CONFIG_POCKET_TANK_RADIO_HOSTED)   # the P4 with its C6 (tools/flash_p4.sh --
     list(APPEND SRCS net_port_esp.c link_port_hosted.c radio_hosted.c radio_up.c radio_mem.c)
 elseif(CONFIG_POCKET_TANK_WIFI)      # the SuperMini companion: the S3's own station, up on demand over the BLE console; the tank link stays the stub
     list(APPEND SRCS net_port_esp.c link_port_stub.c)
-elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the shipping default: every network ask refused, the board marker kept
+elseif(CONFIG_POCKET_TANK_NO_RADIO)   # the PT_SM_WIFI=0 stub: every network ask refused, the board marker kept
     list(APPEND SRCS net_port_stub.c link_port_stub.c)
 else()
     list(APPEND SRCS net_port_esp.c link_spike.c link_port_espnow.c)

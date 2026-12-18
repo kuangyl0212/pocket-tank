@@ -31,7 +31,7 @@ All three internal-free figures are read the same way:
 
 | Source | Internal free | PSRAM free |
 |---|---|---|
-| `net_port_stub.c` (shipping no-radio build) | `-1` (no `RAM|` line emitted) | `-1` |
+| `net_port_stub.c` (PT_SM_WIFI=0 stub build) | `-1` (no `RAM|` line emitted) | `-1` |
 | `sim/net_port_sim.c` (host gate) | `64 * 1024` (64 KB) | `1024 * 1024` (1 MB) |
 | `firmware/main/net_port_esp.c` | `heap_caps_get_free_size(MALLOC_CAP_INTERNAL)` | `heap_caps_get_free_size(MALLOC_CAP_SPIRAM)` |
 
@@ -45,8 +45,8 @@ are link-time binary sizes only.
 
 | Build | Config | App binary | App partition free |
 |---|---|---|---|
-| OFF (shipping default) | `CONFIG_POCKET_TANK_NO_RADIO=y`, stub port, BLE on | `0x1c9ba0` | `0xe6460` (33%) |
-| ON (opt-in station) | `CONFIG_POCKET_TANK_WIFI=y`, esp station port, link stub, BLE on | `0x23c8b0` | `0x73750` (17%) |
+| OFF (stub, PT_SM_WIFI=0) | `CONFIG_POCKET_TANK_NO_RADIO=y`, stub port, BLE on | `0x1c9ba0` | `0xe6460` (33%) |
+| ON (standard build) | `CONFIG_POCKET_TANK_WIFI=y`, esp station port, link stub, BLE on | `0x23c8b0` | `0x73750` (17%) |
 
 The ON image carries the Wi-Fi station stack, LwIP and the concurrent BLE
 coexistence layer; the ~490 KB increase over OFF is accounted for there.
@@ -149,7 +149,7 @@ the perf build and joining a real router with BLE still connected.
 The 79e57b5 image joined once at 17 KB free but refused the worker at 16 KB
 free (`radio: no room for the net worker (16 KB free)`): the headroom was on
 the knife edge, which is why the static TX buffers, LwIP windows and snapshot
-frame slots were trimmed. The NO_RADIO shipping image sits at ~152 KB internal
+frame slots were trimmed. The PT_SM_WIFI=0 stub image sits at ~152 KB internal
 free.
 
 ## What the host gate proves vs. not
