@@ -367,6 +367,16 @@ static int selftest_gap_verbs(void) {
     CHECK(d("shop sell 5") == UI_ERR_NOT_OWNED, "a critter is not sold back");
     CHECK(d("setup begin place 5") == UI_ERR_BAD_ARG, "no placement page for a critter");
 
+    /* Task 3: breed pair / unpair: two fish of ours, the pair price in and back. */
+    T.sd_unlocks |= SD_ITEM_BREED;  T.sd_balance = 5000;
+    CHECK(d("breed pair 0 1") == UI_OK, "pair ok");
+    CHECK(d("breed pair 0 0") == UI_ERR_BAD_ARG, "a fish cannot pair with itself");
+    CHECK(d("breed pair 0 9") == UI_ERR_BAD_ARG, "slot past the tank");
+    int after_pair = T.sd_balance;
+    CHECK(d("breed unpair") == UI_OK, "unpair ok");
+    CHECK(T.sd_balance == after_pair + SD_PRICE_PAIR, "the pair price came back");
+    CHECK(d("breed unpair") == UI_ERR_BAD_ARG, "nothing to unpair");
+
     /* the shop line must still fit after everything above (Review Focus 4) */
     CHECK(ui_state_json(g_resp, sizeof g_resp, UI_PAGE_SHOP) == UI_OK, "shop json ok");
     CHECK(strlen(g_resp) <= 2040, "shop line fits");

@@ -11,6 +11,7 @@
  *   query   `ui setup | ui shop | ui settings | ui card <slot>`
  *   action  `ui setup begin|begin place <id>|back|next|pick <n>|name <text>|color <n>`
  *           `ui buy <id>`  `ui buy fry <k> | lab | breed`  `ui bg buy|use <bg>`
+ *           `ui breed pair <a> <b>`  `ui breed unpair`
  *           `ui shop sell|shelve <id>`  `ui set <key> <value>`  `ui sell <slot>`
  *           `ui feed`  `ui clean`  `ui touch <x> <y>`
  *   reply   `UI|<which>|<json>`     (`which` = setup|shop|settings|card|tank)

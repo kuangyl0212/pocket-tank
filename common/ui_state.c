@@ -133,6 +133,31 @@ static bool parse_panel_xy(const char *arg, long *x, long *y) {
     return true;
 }
 
+/* parse two fish slots 0..n_fish-1: strict integers, no trailing garbage. */
+static bool parse_pair_slots(tank_t *t, const char *arg, long *a, long *b) {
+    const char *p = arg;
+    while (*p == ' ') p++;
+    const char *qa = p;
+    while (*p && *p != ' ') p++;
+    char atok[16];
+    size_t na = (size_t)(p - qa);
+    if (na >= sizeof atok) return false;
+    memcpy(atok, qa, na); atok[na] = '\0';
+    while (*p == ' ') p++;
+    const char *qb = p;
+    while (*p && *p != ' ') p++;
+    char btok[16];
+    size_t nb = (size_t)(p - qb);
+    if (nb >= sizeof btok) return false;
+    memcpy(btok, qb, nb); btok[nb] = '\0';
+    if (*p) return false;
+    long x, y;
+    if (!strict_int(atok, &x) || !strict_int(btok, &y) ||
+        x < 0 || x >= t->n_fish || y < 0 || y >= t->n_fish) return false;
+    *a = x; *b = y;
+    return true;
+}
+
 /* ---- page snapshots ---- */
 
 static const char *setup_flow_token(void) {
@@ -428,6 +453,39 @@ static int act_bg(tank_t *t, const char *arg, char *out, size_t cap,
     return snap_page(out, cap, UI_PAGE_SHOP);
 }
 
+static int act_breed(tank_t *t, const char *arg, char *out, size_t cap,
+                     int *page, int *err) {
+    if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+
+    char sub[16];
+    size_t i = 0;
+    const char *p = arg;
+    while (*p && *p != ' ' && i < sizeof(sub) - 1) sub[i++] = *p++;
+    sub[i] = '\0';
+    const char *val = p;
+    while (*val == ' ') val++;
+
+    if (!strcmp(sub, "pair")) {
+        long a, b;
+        if (!parse_pair_slots(t, val, &a, &b) || a == b) {
+            *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+        }
+        if (!progression_breed_owned(t)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (t->sd_balance < SD_PRICE_PAIR) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+        /* not grown up, already paired, a fish away or no slot: the progression
+         * gate refuses before anything is written back. */
+        if (!progression_breed_pair(t, (int)a, (int)b)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    } else if (!strcmp(sub, "unpair")) {
+        if (*val) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (!progression_breed_unpair(t)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    } else {
+        *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
+    }
+    progression_settings_changed();
+    *page = UI_PAGE_SHOP;
+    return snap_page(out, cap, UI_PAGE_SHOP);
+}
+
 static int act_shop(tank_t *t, const char *arg, char *out, size_t cap,
                     int *page, int *err) {
     if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
@@ -566,6 +624,7 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         rc = ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
     } else if (!strcmp(verb, "buy"))  { rc = act_buy(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "bg"))     { rc = act_bg(t, arg, out, cap, page, err); }
+    else if (!strcmp(verb, "breed"))  { rc = act_breed(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "sell")) { rc = act_sell(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "set"))  { rc = act_set(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "feed")) {
