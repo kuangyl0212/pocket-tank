@@ -348,6 +348,25 @@ static int selftest_gap_verbs(void) {
     /* the App must never send a catalogue id for the BREED/LAB rows */
     CHECK(d("buy 13") == UI_ERR_BAD_ARG, "buy 13 stays bad_arg");
 
+    /* Task 2: shelve a decoration, sell it back, and open its placement page. */
+    T.sd_unlocks |= (1u << 2); progression_buy(&T, 2);        /* the castle */
+    CHECK(d("shop shelve 2") == UI_OK, "shelve ok");
+    CHECK(!tank_decor_in(&T, 2), "castle is on the shelf");
+
+    CHECK(d("setup begin place 2") == UI_OK, "place ok");
+    CHECK(tank_decor_in(&T, 2), "castle is back in the water");
+    CHECK(setup_active(), "placement page up");
+    CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
+
+    long before_bal = T.sd_balance;
+    CHECK(d("shop sell 2") == UI_OK, "sell ok");
+    CHECK(T.sd_balance > before_bal, "the sale came back");
+    CHECK(j_int(g_resp, "balance", &v) && v == T.sd_balance, "and the shop snapshot carries it");
+    CHECK(d("shop sell 2") == UI_ERR_NOT_OWNED, "sell twice");
+
+    CHECK(d("shop sell 5") == UI_ERR_NOT_OWNED, "a critter is not sold back");
+    CHECK(d("setup begin place 5") == UI_ERR_BAD_ARG, "no placement page for a critter");
+
     /* the shop line must still fit after everything above (Review Focus 4) */
     CHECK(ui_state_json(g_resp, sizeof g_resp, UI_PAGE_SHOP) == UI_OK, "shop json ok");
     CHECK(strlen(g_resp) <= 2040, "shop line fits");

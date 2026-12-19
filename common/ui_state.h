@@ -9,9 +9,9 @@
  *
  * Framing on the NUS link (see docs/ui-protocol.md):
  *   query   `ui setup | ui shop | ui settings | ui card <slot>`
- *   action  `ui setup begin|back|next|pick <n>|name <text>|color <n>`
+ *   action  `ui setup begin|begin place <id>|back|next|pick <n>|name <text>|color <n>`
  *           `ui buy <id>`  `ui buy fry <k> | lab | breed`  `ui bg buy|use <bg>`
- *           `ui set <key> <value>`  `ui sell <slot>`
+ *           `ui shop sell|shelve <id>`  `ui set <key> <value>`  `ui sell <slot>`
  *           `ui feed`  `ui clean`  `ui touch <x> <y>`
  *   reply   `UI|<which>|<json>`     (`which` = setup|shop|settings|card|tank)
  *           `UI|err|<code>`        (`code` = the ui_err_token below)

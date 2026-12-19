@@ -309,7 +309,30 @@ static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
     while (*val == ' ') val++;
 
     if (!strcmp(sub, "begin")) {
-        setup_begin(t);
+        const char *rest = val;
+        while (*rest == ' ') rest++;
+        if (*rest == '\0') {
+            setup_begin(t);                                   /* bare begin: the first-run wizard, as today */
+        } else {
+            char sub2[16];
+            size_t j = 0;
+            while (*rest && *rest != ' ' && j < sizeof(sub2) - 1) sub2[j++] = *rest++;
+            sub2[j] = '\0';
+            const char *val2 = rest;
+            while (*val2 == ' ') val2++;
+
+            if (!strcmp(sub2, "place")) {
+                long id;
+                if (!strict_int(val2, &id) || id < 0 || id >= SD_ITEM_COUNT ||
+                    !tank_decor_placeable((int)id)) {
+                    *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+                }
+                if (!tank_decor_in(t, (int)id)) progression_unshelve(t, (int)id);  /* idempotent: already in, no-op */
+                setup_begin_place(t, (int)id);
+            } else {
+                *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
+            }
+        }
     } else if (!strcmp(sub, "back") || !strcmp(sub, "next")) {
         if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
         setup_activate(t, !strcmp(sub, "back") ? SETUP_HIT_BACK : SETUP_HIT_NEXT);
@@ -405,6 +428,36 @@ static int act_bg(tank_t *t, const char *arg, char *out, size_t cap,
     return snap_page(out, cap, UI_PAGE_SHOP);
 }
 
+static int act_shop(tank_t *t, const char *arg, char *out, size_t cap,
+                    int *page, int *err) {
+    if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+
+    char sub[16];
+    size_t i = 0;
+    const char *p = arg;
+    while (*p && *p != ' ' && i < sizeof(sub) - 1) sub[i++] = *p++;
+    sub[i] = '\0';
+    const char *val = p;
+    while (*val == ' ') val++;
+
+    long id;
+    if (!strict_int(val, &id) || id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+
+    if (!strcmp(sub, "sell")) {
+        /* validate before the deal: a critter / a piece not owned leaves the wallet whole */
+        if (!tank_decor_owned(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (!progression_sell(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else if (!strcmp(sub, "shelve")) {
+        if (!tank_decor_in(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (!progression_shelve(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else {
+        *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
+    }
+    progression_settings_changed();
+    *page = UI_PAGE_SHOP;
+    return snap_page(out, cap, UI_PAGE_SHOP);
+}
+
 static int act_sell(tank_t *t, const char *arg, char *out, size_t cap,
                     int *page, int *err) {
     if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
@@ -483,7 +536,8 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         if (!*arg) { *page = UI_PAGE_SETUP; rc = snap_page(out, cap, UI_PAGE_SETUP); }
         else rc = act_setup(t, arg, out, cap, page, err);
     } else if (!strcmp(verb, "shop")) {
-        *page = UI_PAGE_SHOP; rc = snap_page(out, cap, UI_PAGE_SHOP);
+        if (!*arg) { *page = UI_PAGE_SHOP; rc = snap_page(out, cap, UI_PAGE_SHOP); }
+        else rc = act_shop(t, arg, out, cap, page, err);
     } else if (!strcmp(verb, "settings")) {
         *page = UI_PAGE_SETTINGS; rc = snap_page(out, cap, UI_PAGE_SETTINGS);
     } else if (!strcmp(verb, "card")) {
