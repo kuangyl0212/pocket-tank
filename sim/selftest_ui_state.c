@@ -435,6 +435,9 @@ static int selftest_gap_verbs(void) {
     CHECK(d("setup text 小 红") == UI_OK, "text ok");
     CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
     CHECK(setup_active(), "still on the page it typed into");
+    /* read back the persisted name: the whole remainder travels (the core drops
+       the ASCII space), so the stored name is 小红, not the first token 小. */
+    CHECK(strcmp(T.fish[0].name, "小红") == 0, "whole remainder typed");
     setup_cancel(&T);
 
     /* the shop line must still fit after everything above (Review Focus 4) */
