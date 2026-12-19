@@ -323,8 +323,10 @@ static int selftest_gap_verbs(void) {
 
     /* short: nothing moves */
     T.sd_balance = 100;
+    long before = T.sd_balance;
     CHECK(d("buy fry 1") == UI_ERR_SHORT, "fry short");
     CHECK(j_int(g_resp, "left", &v) && v == 2, "counter unchanged");
+    CHECK(T.sd_balance == before, "balance unchanged");
 
     /* unlocks, second attempt refused */
     T.sd_balance = 5000;
@@ -336,6 +338,9 @@ static int selftest_gap_verbs(void) {
 
     /* backgrounds */
     CHECK(d("bg buy 1") == UI_OK, "bg buy");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
+    CHECK(d("bg use 1") == UI_OK, "bg use owned");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
     CHECK(d("settings") == UI_OK, "settings ok");
     CHECK(j_int(g_resp, "bg", &v) && v == 1, "bg in use");
     CHECK(d("bg use 2") == UI_ERR_NOT_OWNED, "bg not owned");

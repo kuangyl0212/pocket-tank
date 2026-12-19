@@ -359,7 +359,10 @@ static int act_buy(tank_t *t, const char *arg, char *out, size_t cap,
         progression_fry_offer((int)k, &o);
         if (o.sold) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
         if (t->sd_balance < SD_PRICE_FRY) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
-        if (!progression_buy_fry(t, (int)k)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        /* the offer is real, but the tank has no slot yet or a bought fry still
+         * owes its welcome: the board cannot deal this second, but it can later
+         * - that is a busy state, not an "already owned" one. */
+        if (!progression_buy_fry(t, (int)k)) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
     } else {
         /* legacy catalogue row: `buy <id>` (the SD_ITEMS rows). */
         long id;
@@ -398,8 +401,8 @@ static int act_bg(tank_t *t, const char *arg, char *out, size_t cap,
         *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
     }
     progression_settings_changed();
-    *page = UI_PAGE_SETTINGS;
-    return snap_page(out, cap, UI_PAGE_SETTINGS);
+    *page = UI_PAGE_SHOP;
+    return snap_page(out, cap, UI_PAGE_SHOP);
 }
 
 static int act_sell(tank_t *t, const char *arg, char *out, size_t cap,
