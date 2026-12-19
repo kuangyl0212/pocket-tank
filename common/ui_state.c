@@ -12,6 +12,7 @@
 #include "progression.h"
 #include "setup.h"
 #include "backgrounds.h"
+#include "render.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -255,6 +256,9 @@ static void json_settings(jb_t *b) {
     jb_put(b, "\"light_on\":%s,",   t && t->light_on ? "true" : "false");
     jb_put(b, "\"light_auto\":%s,", t && t->light_auto ? "true" : "false");
     jb_put(b, "\"light_idle_s\":%d,", t ? t->light_idle_s : 0);
+    jb_put(b, "\"idle\":%d,", t ? t->light_idle_s : 0);
+    jb_put(b, "\"gfx\":%d,", ui_port_device_get("gfx"));
+    jb_put(b, "\"vig\":%s,", ui_port_device_get("vigoff") == 0 ? "true" : "false");
     jb_put(b, "\"screen_turned\":%s,", t && tank_screen_turned(t) ? "true" : "false");
     jb_put(b, "\"orient_lock\":%s,", t && t->orient_lock ? "true" : "false");
     jb_put(b, "\"autofeed_off\":%s,", t && t->autofeed_off ? "true" : "false");
@@ -607,6 +611,22 @@ static int act_set(tank_t *t, const char *arg, char *out, size_t cap,
     } else if (!strcmp(key, "trickle")) {
         if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
         t->trickle_off = !strcmp(val, "off");
+    } else if (!strcmp(key, "idle")) {
+        long sec;
+        if (!strict_int(val, &sec) || sec < LIGHT_IDLE_MIN_S || sec > LIGHT_IDLE_MAX_S) {
+            *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+        }
+        t->light_idle_s = (int)sec;
+    } else if (!strcmp(key, "gfx")) {
+        long lvl;
+        if (!strict_int(val, &lvl) || lvl < RENDER_GFX_LOW || lvl > RENDER_GFX_HIGH) {
+            *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+        }
+        if (ui_port_device_set("gfx", (int)lvl) != 0) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+    } else if (!strcmp(key, "vig")) {
+        if (!on_off(val, true, true)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        int on = !strcmp(val, "on");
+        if (ui_port_device_set("vigoff", on ? 0 : 1) != 0) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
     } else {
         *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
     }

@@ -440,6 +440,22 @@ static int selftest_gap_verbs(void) {
     CHECK(strcmp(T.fish[0].name, "小红") == 0, "whole remainder typed");
     setup_cancel(&T);
 
+    /* Task 5: settings write-back: idle seconds, gfx level, vignette. */
+    bool b;
+    CHECK(d("set idle 300") == UI_OK, "idle ok");
+    CHECK(T.light_idle_s == 300, "the tank took it");
+    CHECK(j_int(g_resp, "idle", &v) && v == 300, "and the page reads it back");
+    CHECK(d("set idle 2") == UI_ERR_BAD_ARG, "below the floor");
+    CHECK(d("set idle 1801") == UI_ERR_BAD_ARG, "above the ceiling");
+
+    CHECK(d("set gfx 2") == UI_OK, "gfx ok");
+    CHECK(j_int(g_resp, "gfx", &v) && v == 2, "gfx read back");
+    CHECK(d("set gfx 9") == UI_ERR_BAD_ARG, "no level 9");
+
+    CHECK(d("set vig off") == UI_OK, "vig ok");
+    CHECK(j_bool(g_resp, "vig", &b) && !b, "vig read back off");
+    CHECK(!strcmp(ui_page_name(g_page), "settings"), "reply which settings");
+
     /* the shop line must still fit after everything above (Review Focus 4) */
     CHECK(ui_state_json(g_resp, sizeof g_resp, UI_PAGE_SHOP) == UI_OK, "shop json ok");
     CHECK(strlen(g_resp) <= 2040, "shop line fits");

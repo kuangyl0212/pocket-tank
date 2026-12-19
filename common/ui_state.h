@@ -99,6 +99,16 @@ int  ui_port_panel_card(tank_t *t, int panel_x, int panel_y);
 bool ui_port_set_tool(tank_t *t, int tool);
 /* the card currently open (-1 none), for the evt ui state line. */
 int  ui_port_selected_card(void);
+
+/* Device-setting port: the board's own saved settings (gfx quality level,
+ * vignette on/off) live in NVS on the device, in a memory twin on the host.
+ * Known keys: "gfx" (1..RENDER_GFX_HIGH), "vigoff" (0 = vignette on, 1 = off).
+ * get: stored byte 0..255, -1 for an unknown key. set: 0 ok, -1 refused;
+ * the value is validated before any NVS / twin write, so a refused call leaves
+ * the stored setting whole. Implemented per port (device: ui_port_device.c;
+ * host: persist_port_sim.c). */
+int  ui_port_device_get(const char *key);
+int  ui_port_device_set(const char *key, int value);
 /* drop the remote finger and every core-held state: called on link disconnect,
  * power-on and a new session so a finger held at drop does not feed the engine
  * after reconnect. */

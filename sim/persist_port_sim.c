@@ -4,6 +4,7 @@
 #include "progression.h"
 #include "rtc_judge.h"
 #include "version.h"
+#include "render.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +89,38 @@ const char *version_port_string(void) { const char *e = getenv("POCKET_TANK_BUIL
                                                                   (POCKET_TANK_BUILD_ID: a test's or a picture's own, e.g. an early build's) */
 const char *g_sim_hw;                                              /* --hw <id>: the board the sim pretends to run on */
 const char *board_port_hw(void) { return g_sim_hw ? g_sim_hw : PT_BOARD; }
+
+/* ---- device-setting twin (ui_state.h): the host memory bytes behind the
+ * device NVS keys "gfx" and "vigoff". Same defaults the board reads back when
+ * a key was never written: gfx = RENDER_GFX_HIGH, vigoff = 0 (vignette on).
+ * A refused write leaves the twin whole; the common layer validates before the
+ * port is called, the port validates again as a backstop. ---- */
+static int s_sim_gfx = RENDER_GFX_HIGH;
+static int s_sim_vigoff = 0;
+
+int ui_port_device_get(const char *key) {
+    if (!key) return -1;
+    if (!strcmp(key, "gfx")) return s_sim_gfx;
+    if (!strcmp(key, "vigoff")) return s_sim_vigoff;
+    return -1;
+}
+
+int ui_port_device_set(const char *key, int value) {
+    if (!key) return -1;
+    if (!strcmp(key, "gfx")) {
+        if (value < RENDER_GFX_LOW || value > RENDER_GFX_HIGH) return -1;
+        s_sim_gfx = value;
+        render_set_gfx_level(value);
+        return 0;
+    }
+    if (!strcmp(key, "vigoff")) {
+        if (value < 0 || value > 1) return -1;
+        s_sim_vigoff = value;
+        render_set_vignette(value == 0);
+        return 0;
+    }
+    return -1;
+}
 static int64_t s_clock_shift;                     /* selftests move the wall clock (time on the shelf) */
 void sim_clock_shift(int64_t s) { s_clock_shift += s; }
 static int64_t s_clock_frozen;                    /* a selftest that compares a save's bytes across a load holds the wall clock still: a
