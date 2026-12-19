@@ -370,12 +370,25 @@ static int selftest_gap_verbs(void) {
     /* Task 3: breed pair / unpair: two fish of ours, the pair price in and back. */
     T.sd_unlocks |= SD_ITEM_BREED;  T.sd_balance = 5000;
     CHECK(d("breed pair 0 1") == UI_OK, "pair ok");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
     CHECK(d("breed pair 0 0") == UI_ERR_BAD_ARG, "a fish cannot pair with itself");
     CHECK(d("breed pair 0 9") == UI_ERR_BAD_ARG, "slot past the tank");
     int after_pair = T.sd_balance;
     CHECK(d("breed unpair") == UI_OK, "unpair ok");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
     CHECK(T.sd_balance == after_pair + SD_PRICE_PAIR, "the pair price came back");
     CHECK(d("breed unpair") == UI_ERR_BAD_ARG, "nothing to unpair");
+
+    /* reject paths: no unlock, then too little change; both leave the wallet whole. */
+    long bal0 = T.sd_balance;
+    T.sd_unlocks &= ~SD_ITEM_BREED;
+    CHECK(d("breed pair 0 1") == UI_ERR_NOT_OWNED, "breed not owned");
+    CHECK(T.sd_balance == bal0, "balance unchanged when not owned");
+    T.sd_unlocks |= SD_ITEM_BREED;
+    T.sd_balance = 10;
+    CHECK(d("breed pair 0 1") == UI_ERR_SHORT, "breed short");
+    CHECK(T.sd_balance == 10, "balance unchanged when short");
+    T.sd_balance = 5000;  T.sd_unlocks |= SD_ITEM_BREED;
 
     /* the shop line must still fit after everything above (Review Focus 4) */
     CHECK(ui_state_json(g_resp, sizeof g_resp, UI_PAGE_SHOP) == UI_OK, "shop json ok");
