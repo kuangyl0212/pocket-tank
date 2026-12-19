@@ -39,17 +39,61 @@ Responses after `feed` / `clean` target the live tank: `UI|tank|{}`.
 
 ## Actions
 
+Every row below is enumerated from `ui_state_dispatch` in `common/ui_state.c`.
+Numeric arguments are parsed strictly: a non-numeric or out-of-range operand
+is `bad_arg`, a present-but-malformed operand is `bad_arg`, a missing required
+operand is `bad_cmd`. On success the reply refreshes the page named in the
+right column; a rejected action leaves the tank whole.
+
+### Setup wizard verbs
+
+| Command                              | Parameters & range                                  | Effect                                                       | Reply page | Error tokens              |
+|--------------------------------------|-----------------------------------------------------|--------------------------------------------------------------|------------|---------------------------|
+| `ui setup begin`                     | —                                                   | start the first-run wizard                                   | `setup`    | —                         |
+| `ui setup begin place <id>`          | `id` 0..`SD_ITEM_COUNT-1` (13); a placeable decor  | open the decor-placement wizard for `id`; idempotent if in    | `setup`    | `bad_arg`                 |
+| `ui setup begin rename <slot>`       | `slot` 0..`n_fish-1`                                | open the rename letter wheel for that fish                   | `setup`    | `bad_arg`                 |
+| `ui setup begin critrename <k>`      | `k` 0..`CRIT_NAME_N-1` (5); critter name unlock owned | open the critter rename flow                              | `setup`    | `bad_arg`, `not_owned`    |
+| `ui setup begin about <slot>`        | `slot` 0..`n_fish-1`                                | open the ABOUT (身世) page                                   | `setup`    | `bad_arg`                 |
+| `ui setup begin evolve <slot>`       | `slot` 0..`n_fish-1`; fish home and `evo_ready`      | open the evolve platform                                     | `setup`    | `bad_arg`                 |
+| `ui setup begin lab`                 | —                                                   | enter the Fish Lab creator; the lab unlock must be owned     | `setup`    | `not_owned`               |
+| `ui setup back` / `ui setup next`    | —                                                   | previous / next wizard step                                  | `setup`    | `busy`                    |
+| `ui setup pick <n>` / `ui setup color <n>` | `n` 0..`LOOK_N-1` (9)                          | pick body / color swatch `n`                                 | `setup`    | `busy`, `bad_arg`         |
+| `ui setup name <text>` / `ui setup text <text>` | remainder of the line; ≤ `FISH_NAME_MAX` bytes | type text into the open name page; spaces and UTF-8 kept whole | `setup` | `busy`, `bad_arg`         |
+
+### Shop and economy verbs
+
+| Command                              | Parameters & range                                  | Effect                                                       | Reply page | Error tokens              |
+|--------------------------------------|-----------------------------------------------------|--------------------------------------------------------------|------------|---------------------------|
+| `ui buy <id>`                        | `id` 0..`SD_ITEM_COUNT-1` (13)                       | buy the catalogue row / next tier                            | `shop`     | `short`, `not_owned`       |
+| `ui buy fry <k>`                     | `k` 0..`FRY_OFFER_N-1` (3)                         | buy the lucky-dip fry offer `k`                              | `shop`     | `bad_arg`, `not_owned`, `short`, `busy` |
+| `ui buy lab`                         | —                                                   | buy the Fish Lab unlock (once per tank)                      | `shop`     | `not_owned`, `short`       |
+| `ui buy breed`                       | —                                                   | buy the selective-breeding unlock (once per tank)            | `shop`     | `not_owned`, `short`       |
+| `ui bg buy <id>`                     | `id` 0..`BG_N-1` (11); `BG_OPEN` (0) is free and refused | buy the background                                       | `shop`     | `bad_arg`, `short`, `not_owned` |
+| `ui bg use <id>`                     | `id` 0..`BG_N-1` (11)                               | switch to an owned background                                 | `shop`     | `bad_arg`, `not_owned`    |
+| `ui breed pair <a> <b>`               | `a`,`b` slots 0..`n_fish-1`, `a` ≠ `b`               | pair the two fish (`SD_PRICE_PAIR` paid); gate: both home, adult, unpaired, a free slot | `shop` | `bad_arg`, `not_owned`, `short` |
+| `ui breed unpair`                     | —                                                   | break the current pair; the pairing fee is refunded          | `shop`     | `bad_arg`                 |
+| `ui shop sell <id>`                  | `id` 0..`SD_ITEM_COUNT-1` (13); decor owned          | sell back an owned decor piece (20%)                         | `shop`     | `bad_arg`, `not_owned`    |
+| `ui shop shelve <id>`                 | `id` 0..`SD_ITEM_COUNT-1` (13); decor in the tank    | shelf a decor piece currently in the water                   | `shop`     | `bad_arg`, `not_owned`    |
+| `ui sell <slot>`                     | `slot` 0..`n_fish-1`; fish sellable                 | sell the fish at `slot`                                      | `card`     | `bad_arg`, `not_owned`    |
+
+### Settings verbs
+
+| Command                              | Parameters & range                                  | Effect                                                       | Reply page | Error tokens              |
+|--------------------------------------|-----------------------------------------------------|--------------------------------------------------------------|------------|---------------------------|
+| `ui set light <on\|off>`             | `on` / `off`                                        | manual lamp on / off                                         | `settings` | `bad_arg`                 |
+| `ui set auto <on\|off>`              | `on` / `off`                                        | auto lamp schedule on / manual                                | `settings` | `bad_arg`                 |
+| `ui set screen <normal\|turned>`     | `normal` / `turned`                                 | panel orientation flipped (no-op on SuperMini; see below)    | `settings` | `bad_arg`                 |
+| `ui set orient <lock\|unlock>`        | `lock` / `unlock`                                   | rotation lock engaged / released                             | `settings` | `bad_arg`                 |
+| `ui set autofeed <on\|off>`          | `on` / `off`                                        | auto feeding enabled / disabled                              | `settings` | `bad_arg`                 |
+| `ui set trickle <on\|off>`           | `on` / `off`                                        | trickle feeding enabled / disabled                           | `settings` | `bad_arg`                 |
+| `ui set idle <sec>`                  | `sec` `LIGHT_IDLE_MIN_S`..`LIGHT_IDLE_MAX_S` (5..1800) | idle lights-out timeout, seconds                            | `settings` | `bad_arg`                 |
+| `ui set gfx <lvl>`                   | `lvl` `RENDER_GFX_LOW`..`RENDER_GFX_HIGH` (1..3)    | graphics quality level                                        | `settings` | `bad_arg`                 |
+| `ui set vig <on\|off>`               | `on` / `off`                                        | vignette on / off                                             | `settings` | `bad_arg`                 |
+
+### Tank verbs
+
 | Command                                  | Effect                                          | Refreshes |
 |------------------------------------------|-------------------------------------------------|-----------|
-| `ui setup begin`                         | start the first-run wizard                      | `setup`   |
-| `ui setup back`                          | wizard: previous step                           | `setup`   |
-| `ui setup next`                           | wizard: next step                               | `setup`   |
-| `ui setup pick <n>`                       | wizard: pick swatch index `n`                  | `setup`   |
-| `ui setup color <n>`                      | wizard: pick color swatch index `n`             | `setup`   |
-| `ui setup name <text>`                    | wizard: type the fish name; remainder of line  | `setup`   |
-| `ui buy <id>`                             | buy catalogue item `id`                         | `shop`    |
-| `ui set <key> <value>`                    | toggle a setting (keys below)                   | `settings`|
-| `ui sell <slot>`                          | sell the fish at `slot`                         | `card`    |
 | `ui feed`                                 | drop pellets at tank centre                     | `tank`    |
 | `ui clean`                                | wipe the algae film off the glass               | `tank`    |
 | `ui touch <x> <y>`                        | tap the tank view at panel point, 0..239 each   | `tank`    |
@@ -163,6 +207,9 @@ scope for the tank main screen this round; the intent bit is cleared on reset.
 | `orient`   | `lock` / `unlock`  | rotation lock                  |
 | `autofeed` | `on` / `off`      | auto feeding enabled / disabled |
 | `trickle` | `on` / `off`      | trickle feeding enabled / disabled |
+| `idle`     | `5`..`1800`        | idle lights-out timeout, seconds |
+| `gfx`      | `1` / `2` / `3`   | graphics quality level (LOW / MEDIUM / HIGH) |
+| `vig`      | `on` / `off`       | vignette on / off              |
 
 The `screen` toggle only exists on the worn-tank hardware: `tank_screen_set`
 masks with `TANK_WORN`, so on the SuperMini companion build it is a no-op and
@@ -249,6 +296,9 @@ itself rather than rely on the line to hold it.
 | `light_on`      | bool    | lamp lit right now                       |
 | `light_auto`    | bool    | auto lamp schedule on                     |
 | `light_idle_s`  | int     | idle lamp timeout, seconds               |
+| `idle`          | int     | idle lamp timeout, seconds (mirror of `light_idle_s`) |
+| `gfx`           | int     | graphics quality level 1..3              |
+| `vig`           | bool    | vignette on (`false` = off)              |
 | `screen_turned` | bool    | panel orientation flipped                |
 | `orient_lock`   | bool    | rotation locked                          |
 | `autofeed_off`  | bool    | auto feeding disabled                     |
