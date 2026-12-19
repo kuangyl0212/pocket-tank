@@ -105,6 +105,19 @@ static uint8_t s_motion_buf[4 + N_FISH_MAX * SCENE_FISH_REC + MAX_FOOD * SCENE_P
 static uint8_t s_slow_buf[SCENE_SLOW_HEAD + N_FISH_MAX * SCENE_FISH_LOOK_REC + 11];
 static bool s_out_dropped;   /* the reply queue overflowed since the last poll */
 
+/* The tank task's `ui` exchange scratch: one reply can be a full page snapshot
+ * (UI_RESP_CAP bytes) and the framed line adds a header. Kept OFF the stack:
+ * the tank task's stack (TANK_STACK 12288 B) overflows on the deepest path —
+ * the fish lab's POUR IT IN (setup_touch -> lab_pour -> progression_lab_pour ->
+ * progression_save -> save_tank, whose save_t alone is 2.4 KB) — when these
+ * buffers sat on it: "A stack overflow in task tank has been detected"
+ * (2026-12-20, 0046 firmware). Only bridge_ui / ble_bridge_poll touch them,
+ * both on the tank task (ble_bridge.h: "once per frame, tank task"). */
+static char s_ui_out[UI_RESP_CAP + 1];
+static char s_ui_line[UI_RESP_CAP + 96];
+static char s_poll_line[256];
+static char s_poll_reply[BLE_BRIDGE_CAP];
+
 static void ble_bridge_sound_cb(int cue, int pitch_q8, bool start);   /* cue observer (defined below) */
 
 /* ---- the reply queue (tee pushes from any task; poll drains on the tank task) ---- */
@@ -415,16 +428,16 @@ static void dispatch_line(tank_t *t, const char *line) {
  * snapshot (up to UI_RESP_CAP bytes) is not truncated to the tee's 512-byte
  * scratch. Framing: `UI|<which>|<json>` or `UI|err|<code>` (docs/ui-protocol.md). */
 static void bridge_ui(tank_t *t, const char *rest) {
-    char out[UI_RESP_CAP + 1];
+    char *out = s_ui_out;                               /* static scratch: see the note above */
     int page = UI_PAGE_TANK, err = UI_OK;
-    int rc = ui_state_dispatch(t, rest, out, sizeof out, &page, &err);
+    int rc = ui_state_dispatch(t, rest, out, UI_RESP_CAP + 1, &page, &err);
 
-    char line[UI_RESP_CAP + 96];
+    char *line = s_ui_line;
     int n;
     if (rc == UI_OK)
-        n = snprintf(line, sizeof line, "UI|%s|%s\n", ui_page_name(page), out);
+        n = snprintf(line, UI_RESP_CAP + 96, "UI|%s|%s\n", ui_page_name(page), out);
     else
-        n = snprintf(line, sizeof line, "UI|err|%s\n", ui_err_token(err));
+        n = snprintf(line, UI_RESP_CAP + 96, "UI|err|%s\n", ui_err_token(err));
     if (n > 0) q_push(line, n);
 }
 
@@ -472,15 +485,15 @@ void ble_bridge_start(void) {
 }
 
 void ble_bridge_poll(tank_t *t) {
-    char line[256];
+    char *line = s_poll_line;                                       /* static scratch: see the note at s_ui_out */
     for (;;) {                                                     /* BLE lines -> the shared dispatch path */
         bool got;
-        portENTER_CRITICAL(&s_mux); got = ble_line_pop(line, sizeof line); portEXIT_CRITICAL(&s_mux);
+        portENTER_CRITICAL(&s_mux); got = ble_line_pop(line, 256); portEXIT_CRITICAL(&s_mux);
         if (!got) break;
         dispatch_line(t, line);
     }
     for (;;) {                                                     /* Wi-Fi remote lines -> the same path */
-        if (!net_remote_take_line(line, sizeof line)) break;
+        if (!net_remote_take_line(line, 256)) break;
         dispatch_line(t, line);
     }
     bool ov;
@@ -489,7 +502,7 @@ void ble_bridge_poll(tank_t *t) {
 
     if (s_out_dropped) { s_out_dropped = false; q_push("...(dropped lines)\n", 19); }
     for (;;) {                                                     /* replies -> notifications */
-        char reply[BLE_BRIDGE_CAP];
+        char *reply = s_poll_reply;
         int n;
         portENTER_CRITICAL(&s_mux);
         if (!s_count) n = -1;
