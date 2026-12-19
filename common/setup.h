@@ -157,9 +157,9 @@ void setup_cancel(tank_t *t);            /* drop the pages; the save still says 
 /* THE SETUP VIEW (companion native mirror): the wizard's own state as one
  * plain struct, exported for the App snapshot and re-injected from it. The
  * wizard's own pages are 0..SETUP_PG_N-1; the doors (birth 11..14, place 15,
- * rename 16, about 17) export their own page number since 2026-12-19. The lab
- * (18..22) and the reveal are not in this struct: they carry a fish that is not
- * in the tank (setup_view_put_lab, Task B). */
+ * rename 16, about 17) and the lab's five pages (18..22) export their own page
+ * number (and the wheel's slot) since 2026-12-19. The lab's fry still travels
+ * separately through setup_view_put_lab: the view's 8 integers cannot carry it. */
 typedef struct setup_view {
     int16_t  page;          /* SETUP_PG_* : 0..SETUP_PG_N-1 the wizard, 11..17 the doors; -1 = nothing */
     int8_t   slot;          /* name pages: the wheel slot 0..FISH_NAME_MAX-1 */
@@ -178,6 +178,11 @@ void setup_view_put(tank_t *t, const setup_view_t *v);   /* the wizard's pages o
  * place page is about (15). A fish the tank does not have, an item that cannot
  * be placed, or any other page leaves the setup off. */
 void setup_view_put_flow(tank_t *t, const setup_view_t *v, int fish, int item);
+/* ... and a fish's story: the three about pages 17/13/14, rebuilt with the
+ * `about` flow flag on. 13/14 are also birth-flow pages, so they cannot walk
+ * in through put_flow (that dresses them as the birth flow); a page outside
+ * 17/13/14, a fish the tank does not have, or NULL leaves the setup off. */
+void setup_view_put_about(tank_t *t, const setup_view_t *v, int fish);
 /* ... and the reveal, which the flow token names (`evolve`) while its page
  * number is the rename page's: the phone rebuilds it the way setup_begin_evolve
  * does, and `at_ms` puts it at the board's phase (0 = now, on our clock). */

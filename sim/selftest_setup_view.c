@@ -110,7 +110,8 @@ static void door_pages(void) {
     CHECK(setup_active() && setup_page() == SETUP_PG_COLORS_A, "wizard page still restored");
     setup_cancel(&T);
 
-    /* the lab's and the reveal's pages are not exported yet (Task B / C) */
+    /* the about page sits in the door range; the lab's own pages export their
+       page number too now (Task FW), and walk in through setup_view_put_lab */
     two_fry(100.0);
     setup_begin_about(&T, 0);
     CHECK(setup_page() == SETUP_PG_ABOUT, "on ABOUT");
@@ -170,6 +171,20 @@ static void lab_page(void) {
     fish_t fry = *live;                              /* what `ui setup`'s "lab" object carries */
     shot_live();
 
+    /* the lab's own pages now export their page number and the wheel's slot, the
+       same way the wizard and the door pages do (Task FW, 2026-12-19) */
+    setup_view_get(&v);
+    CHECK(v.page == SETUP_PG_LAB_BODY, "lab BODY exports its page");
+    setup_activate(&T, SETUP_HIT_NEXT);              /* FINS */
+    setup_activate(&T, SETUP_HIT_NEXT);              /* COLORS */
+    setup_activate(&T, SETUP_HIT_NEXT);              /* NAME */
+    CHECK(setup_page() == SETUP_PG_LAB_NAME, "lab reaches its NAME page");
+    setup_activate(&T, SETUP_HIT_UP);                 /* write a first letter: slot 0 now has one */
+    setup_activate(&T, SETUP_HIT_SLOT0 + 1);         /* move the pick to slot 1 */
+    setup_view_get(&v);
+    CHECK(v.page == SETUP_PG_LAB_NAME, "lab NAME exports its page");
+    CHECK(v.slot == 1 && v.slot == setup_slot(), "and the picked slot follows the export");
+
     /* the board's reply names it, so the phone can draw the same page */
     CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETUP) == UI_OK, "the setup reply is built");
     CHECK(strstr(buf, "\"lab\":{") != NULL, "and carries the lab's fry as an object");
@@ -219,10 +234,110 @@ static void lab_page(void) {
     setup_cancel(&T);
 }
 
+/* ---- THE ABOUT FLOW rebuilt on the phone (Task FW, 2026-12-19): 17 STORY,
+   13 FAMILY, 14 NATURE. 13/14 are also birth-flow pages, so the flow flag has
+   to travel with the page - setup_view_put_about, not put_flow (that one would
+   dress FAMILY / NATURE as the birth flow). The bar, again, is pixel parity
+   with the page the board draws itself. */
+static void about_pages(void) {
+    setup_view_t v;
+    static uint16_t fb_about13[TANK_W * TANK_H];
+
+    /* STORY (17) */
+    two_fry(100.0);
+    setup_cancel(&T);
+    setup_begin_about(&T, 1);
+    shot_live();
+    setup_view_get(&v);
+    CHECK(v.page == SETUP_PG_ABOUT, "about STORY exports its page");
+    setup_cancel(&T);
+    setup_view_put_about(&T, &v, 1);
+    CHECK(setup_is_about() && setup_page() == SETUP_PG_ABOUT && setup_fish() == 1, "STORY rebuilt from the view");
+    shot_mirror();
+    CHECK(memcmp(fb_live, fb_mirror, sizeof fb_live) == 0, "STORY pixel parity");
+
+    /* FAMILY (13): the board walks 17 -> 13 */
+    two_fry(100.0);
+    setup_cancel(&T);
+    setup_begin_about(&T, 1);
+    setup_activate(&T, SETUP_HIT_NEXT);
+    CHECK(setup_page() == SETUP_PG_FAMILY, "about reaches FAMILY");
+    shot_live();
+    memcpy(fb_about13, fb_live, sizeof fb_about13);
+    setup_cancel(&T);
+    memset(&v, 0, sizeof v); v.page = SETUP_PG_FAMILY;
+    setup_view_put_about(&T, &v, 1);
+    CHECK(setup_is_about() && setup_page() == SETUP_PG_FAMILY && setup_fish() == 1, "FAMILY rebuilt from the view");
+    shot_mirror();
+    CHECK(memcmp(fb_live, fb_mirror, sizeof fb_live) == 0, "FAMILY pixel parity");
+
+    /* NATURE (14): the board walks 17 -> 13 -> 14 */
+    two_fry(100.0);
+    setup_cancel(&T);
+    setup_begin_about(&T, 1);
+    setup_activate(&T, SETUP_HIT_NEXT);
+    setup_activate(&T, SETUP_HIT_NEXT);
+    CHECK(setup_page() == SETUP_PG_NATURE, "about reaches NATURE");
+    shot_live();
+    setup_cancel(&T);
+    memset(&v, 0, sizeof v); v.page = SETUP_PG_NATURE;
+    setup_view_put_about(&T, &v, 1);
+    CHECK(setup_is_about() && setup_page() == SETUP_PG_NATURE && setup_fish() == 1, "NATURE rebuilt from the view");
+    shot_mirror();
+    CHECK(memcmp(fb_live, fb_mirror, sizeof fb_live) == 0, "NATURE pixel parity");
+
+    /* the birth flow's FAMILY (13) dresses the same page differently: the two frames must differ */
+    setup_cancel(&T);
+    setup_begin_birth(&T, 1);
+    setup_activate(&T, SETUP_HIT_NEXT);              /* NAME_NEW 12 */
+    setup_activate(&T, SETUP_HIT_NEXT);              /* FAMILY 13 */
+    CHECK(setup_page() == SETUP_PG_FAMILY, "birth reaches FAMILY");
+    shot_mirror();
+    CHECK(memcmp(fb_about13, fb_mirror, sizeof fb_about13) != 0, "about FAMILY differs from birth FAMILY");
+
+    /* refusals: a fish the tank does not have, a page outside the three */
+    setup_cancel(&T);
+    memset(&v, 0, sizeof v); v.page = SETUP_PG_ABOUT;
+    setup_view_put_about(&T, &v, 99);
+    CHECK(!setup_active(), "a fish the tank does not have closes the about page");
+    v.page = SETUP_PG_PLACE;
+    setup_view_put_about(&T, &v, 1);
+    CHECK(!setup_active(), "a page outside 17/13/14 leaves the setup off");
+}
+
+/* ---- CLEAR (Task FW, 2026-12-19): the place page hides every animal; once the
+   view is put back to nothing, the next tank frame draws the fish again. */
+static void clear_restores(void) {
+    static uint16_t fb_ref[TANK_W * TANK_H];
+    static uint16_t fb_noanimal[TANK_W * TANK_H];
+    int item = -1;
+
+    two_fry(100.0);
+    setup_cancel(&T);
+    render_tank(&T, fb_ref, TANK_W);                 /* reference: the plain live tank */
+    render_tank(&T, fb_ref, TANK_W);                 /* a second frame: let static caches settle */
+
+    for (int i = 0; i < 64 && item < 0; i++) if (tank_decor_placeable(i)) item = i;
+    CHECK(item >= 0, "the tank has a placeable decor");
+    setup_begin_place(&T, item);
+    CHECK(setup_is_place(), "the place page is up");
+    render_tank(&T, fb_noanimal, TANK_W);
+    render_tank(&T, fb_noanimal, TANK_W);
+
+    setup_view_put_flow(&T, NULL, -1, -1);
+    CHECK(!setup_active() && !setup_is_place(), "put_flow(NULL,-1,-1) closes the page");
+    render_tank(&T, fb_live, TANK_W);
+    render_tank(&T, fb_live, TANK_W);
+    CHECK(memcmp(fb_noanimal, fb_live, sizeof fb_noanimal) != 0, "the restored frame has the animals back");
+    CHECK(memcmp(fb_ref, fb_live, sizeof fb_ref) == 0, "the restored frame matches the reference");
+}
+
 int main(void) {
     door_pages();
     reveal_page();
     lab_page();
+    about_pages();
+    clear_restores();
     two_fry(100.0);
     setup_begin(&T);
     CHECK(setup_active() && setup_page() == SETUP_PG_WELCOME, "wizard opens on WELCOME");

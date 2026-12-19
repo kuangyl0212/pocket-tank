@@ -306,7 +306,7 @@ bool setup_is_birth(void) { return s_active && s_birth; }
 bool setup_is_place(void) { return s_active && s_place; }
 bool setup_place_live(void) { return s_active && s_place && s_moved; }
 int  setup_item(void)     { return s_active && s_place ? s_item : -1; }
-int  setup_fish(void) { return s_active && (page_is_name() || page_is_look() || s_birth) ? page_fish() : -1; }
+int  setup_fish(void) { return s_active && (page_is_name() || page_is_look() || s_birth || s_about) ? page_fish() : -1; }
 /* the rename page closes: DONE keeps the wheel's name (tidied; nothing left =
    the preset's) and saves it, anything else puts the old one back. Either
    way the platform is owed the way back to the fish's card (setup_take_renamed). */
@@ -544,13 +544,14 @@ static float s_st_v0, s_st_last;   /* the value where the drag took it; the last
 /* THE SETUP VIEW (companion native mirror): export the wizard's own state to
  * one plain struct; the door flows export their own page too (birth 11..14,
  * place 15, rename 16, about 17), because they are drawn on the tank's own
- * glass. The lab (18..22) and the reveal carry a fish that is not in the tank:
- * they need more than this struct (setup_view_put_lab, Task B). */
+ * glass. The lab's five pages (18..22) export their page number and the wheel's
+ * slot as well now (Task FW, 2026-12-19); the fry those pages are about still
+ * travels separately through setup_view_put_lab. */
 void setup_view_get(setup_view_t *out) {
     if (!out) return;
     memset(out, 0, sizeof *out);
     out->page = -1;
-    if (!s_active || s_page < 0 || s_page > SETUP_PG_ABOUT) return;   /* the wizard's pages and the doors */
+    if (!s_active || s_page < 0 || s_page > SETUP_PG_LAB_TUBE) return;   /* the wizard, the doors, the lab */
     out->page = (int16_t)s_page;
     out->slot = (int8_t)s_slot;
     out->kbd = (uint8_t)s_kbd;
@@ -609,6 +610,32 @@ void setup_view_put_flow(tank_t *t, const setup_view_t *v, int fish, int item) {
         s_same_note_until = 0.0;
     }
     if (t) stage(t);
+}
+/* A FISH'S STORY (Task FW, 2026-12-19): the three about pages rebuilt on the
+ * phone - 17 STORY, 13 FAMILY, 14 NATURE. 13/14 are also birth-flow pages, so
+ * the page number alone cannot say which flow this is: this entry carries the
+ * `s_about` flag with it, unlike setup_view_put_flow (which would dress 13/14
+ * as the birth flow). NULL, a fish the tank does not have, or a page outside
+ * 17/13/14 leaves the setup off. */
+void setup_view_put_about(tank_t *t, const setup_view_t *v, int fish) {
+    const int page = v ? (int)v->page : -1;
+    const bool ok = t && fish >= 0 && fish < t->n_fish &&
+                    (page == SETUP_PG_ABOUT || page == SETUP_PG_FAMILY || page == SETUP_PG_NATURE);
+
+    s_birth = false; s_place = false; s_rename = false; s_about = false;
+    s_lab = false; s_sdg = 0; s_evo = false; s_crit = -1; s_fish = -1; s_item = 0; s_ref = -1;
+    s_down = false; s_spun = false; s_wh = 0; s_st_press = false; s_st_axis = 0;
+    s_active = ok;
+    if (!ok) {
+        s_same_note_until = 0.0;
+        if (t) stage(t);
+        return;
+    }
+    s_about = true; s_fish = fish; s_page = page;
+    s_slot = 0; s_kbd = SETUP_KBD_WHEEL; s_typed = 0; s_kb_page = 0;
+    s_st_can_undo = false; s_same_note_until = 0.0; s_wh_changed = WHEEL_NEVER;
+    s_renamed = 0; s_about_at = t->clock;
+    stage(t);
 }
 /* The wizard's own call: nothing but the page, exactly as before. A door page
  * sent this way stays shut - use setup_view_put_flow for those. */
