@@ -746,6 +746,11 @@ bool  progression_arrival_pending(void) { return s_arrival_pending; }
 bool  progression_setup_pending(void)   { return s_setup_pending; }
 void  progression_setup_done(tank_t *t) { s_setup_pending = false; progression_save(t); }
 int   progression_newborn(void)         { return s_newborn; }
+/* Round four (2026-12-19): the phone mirror's way to hold the board's own
+ * `newborn` (ui setup's field) — s_newborn is not in tank_t, so without this
+ * the App's copy of progression_lab_why could never say LAB_WELCOME. The
+ * firmware never calls it. Not saved: the board owns the save. */
+void  progression_newborn_set(int slot) { s_newborn = (slot >= 0 && slot < N_FISH_MAX) ? slot : -1; }
 uint32_t progression_loaded_release(void) { return s_loaded_release; }
 int64_t  progression_loaded_unix(void) { return s_loaded_unix; }
 void  progression_newborn_done(tank_t *t) {

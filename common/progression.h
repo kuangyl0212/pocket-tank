@@ -305,6 +305,15 @@ void progression_setup_done(tank_t *t);
  * it and saves the name at once. */
 int  progression_newborn(void);
 void progression_newborn_done(tank_t *t);
+/* Round four (2026-12-19): s_newborn is not part of tank_t, so the phone's
+ * mirror of the tank (the App's native copy of common/) can never learn it
+ * from the snapshot. The board DOES say it in `ui setup` (the "newborn"
+ * field), so the App writes it back here before drawing the lab's pages:
+ * progression_lab_why then names the same verdict the board would
+ * (LAB_WELCOME -> "WELCOME FRY FIRST") instead of a "POUR IT IN" the board
+ * would silently refuse. The firmware never calls this; -1 or an out-of-range
+ * slot clears it. */
+void progression_newborn_set(int slot);
 /* milestones page (2026-09-13): the keeper closed it - everything earned so
  * far counts as seen (badges earned later wear a "new" ring until the next
  * look). Rides in the save. */

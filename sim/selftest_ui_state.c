@@ -872,6 +872,151 @@ static int selftest_setup_remote_finger(void) {
     return fails - start;
 }
 
+/* One quick tap over the remote seam: `ui press` then `ui tap` at the same panel point, exactly the
+   phone's gesture (touch_port_stub.c). Returns the dispatch err code. */
+static int finger_tap(tank_t *t, int px, int py, char *resp, size_t cap, int *page, int *err) {
+    char cmd[64];
+    int rc;
+    snprintf(cmd, sizeof cmd, "press %d %d", px, py);
+    rc = ui_state_dispatch(t, cmd, resp, cap, page, err);
+    if (rc != UI_OK) return rc;
+    snprintf(cmd, sizeof cmd, "tap %d %d", px, py);
+    return ui_state_dispatch(t, cmd, resp, cap, page, err);
+}
+
+/* THE LAB'S TUBE PAGE through the App's own finger (2026-12-19, round 4): the phone's quick tap is
+   `ui press` then `ui tap` at the same point. POUR IT IN must drop the fry into the tank and BACK must
+   walk to the NAME page. Reject branches (short / full) leave the fry in the tube and the lab up; BACK
+   still walks to NAME either way. */
+static int selftest_lab_tube_finger(void) {
+    int start = fails;
+    static tank_t S;
+    char resp[2048];
+    int page, err, px, py;
+
+    tank_init(&S, 20261219u);
+    while (S.n_fish < 2) if (tank_add_fish(&S, 0, 1) < 0) break;
+    S.sd_unlocks |= SD_ITEM_LAB;
+    S.sd_balance = 5000;
+    progression_newborn_done(&S);
+    S.clock = 100.0;
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    setup_cancel(&S);
+
+    CHECK(ui_state_dispatch(&S, "setup begin lab", resp, sizeof resp, &page, &err) == UI_OK, "lab opens");
+    CHECK(setup_is_lab() && setup_page() == SETUP_PG_LAB_BODY, "lab opens on BODY");
+
+    /* The lab walks BODY -> FINS -> COLORS -> NAME -> TUBE on NEXT, over the command seam. */
+    int want[5] = { SETUP_PG_LAB_BODY, SETUP_PG_LAB_FINS, SETUP_PG_LAB_COLORS, SETUP_PG_LAB_NAME, SETUP_PG_LAB_TUBE };
+    for (int k = 0; k < 5; k++) {
+        CHECK(setup_page() == want[k], "lab pages walk BODY -> FINS -> COLORS -> NAME -> TUBE");
+        if (k < 4) CHECK(ui_state_dispatch(&S, "setup next", resp, sizeof resp, &page, &err) == UI_OK, "lab NEXT advances");
+    }
+    CHECK(setup_page() == SETUP_PG_LAB_TUBE, "at TUBE");
+    CHECK(progression_lab_why(&S) == LAB_OK, "the tube button is live (LAB_OK)");
+
+    /* POUR: drops the fry into the tank and closes the lab. */
+    pt_world_to_panel(PAGE_X + SETUP_LAB_BTN_X + SETUP_LAB_BTN_W / 2, PAGE_Y + SETUP_LAB_BTN_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on POUR accepted");
+    CHECK(!setup_active(), "POUR closes the lab");
+    CHECK(S.n_fish == 3, "POUR drops the fry into the tank");
+
+    /* BACK on the tube page: the same finger, to the NAME page. */
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    setup_cancel(&S);
+    CHECK(ui_state_dispatch(&S, "setup begin lab", resp, sizeof resp, &page, &err) == UI_OK, "lab opens again");
+    setup_lab_goto(&S, SETUP_PG_LAB_TUBE);
+    pt_world_to_panel(PAGE_X + LAB_L + SETUP_LAB_BACK_W / 2, PAGE_Y + SETUP_LAB_BACK_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on BACK accepted");
+    CHECK(setup_active() && setup_is_lab() && setup_page() == SETUP_PG_LAB_NAME, "BACK on the tube lands on NAME");
+
+    /* Reject: short on sand dollars. POUR refuses silently - no fry added, the lab stays up; the tube
+       word would say NEEDS, and BACK still walks to NAME. */
+    setup_cancel(&S);
+    tank_init(&S, 20261219u);
+    while (S.n_fish < 2) if (tank_add_fish(&S, 0, 1) < 0) break;
+    S.sd_unlocks |= SD_ITEM_LAB;
+    S.sd_balance = 0;
+    progression_newborn_done(&S);
+    S.clock = 100.0;
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    CHECK(ui_state_dispatch(&S, "setup begin lab", resp, sizeof resp, &page, &err) == UI_OK, "lab opens (short)");
+    CHECK(progression_lab_why(&S) == LAB_SHORT, "short wallet reads LAB_SHORT");
+    setup_lab_goto(&S, SETUP_PG_LAB_TUBE);
+    int n0 = S.n_fish;
+    pt_world_to_panel(PAGE_X + SETUP_LAB_BTN_X + SETUP_LAB_BTN_W / 2, PAGE_Y + SETUP_LAB_BTN_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on POUR accepted (short)");
+    CHECK(setup_active() && setup_is_lab(), "SHORT keeps the lab up");
+    CHECK(S.n_fish == n0, "SHORT adds no fry");
+    pt_world_to_panel(PAGE_X + LAB_L + SETUP_LAB_BACK_W / 2, PAGE_Y + SETUP_LAB_BACK_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on BACK accepted (short)");
+    CHECK(setup_active() && setup_is_lab() && setup_page() == SETUP_PG_LAB_NAME, "BACK still walks to NAME on SHORT");
+
+    /* Reject: a welcome owed (a just-bought fry still waits for its birth flow). The same rule as SHORT:
+       POUR refuses and adds no fry; BACK still walks to NAME. */
+    setup_cancel(&S);
+    tank_init(&S, 20261219u);
+    while (S.n_fish < 2) if (tank_add_fish(&S, 0, 1) < 0) break;
+    S.sd_unlocks |= SD_ITEM_LAB;
+    S.sd_balance = 5000;
+    progression_newborn_done(&S);
+    progression_fry_open(&S);
+    progression_fry_roll(&S);
+    CHECK(progression_buy_fry(&S, 0), "a fry is bought: a welcome is owed");
+    CHECK(progression_newborn() >= 0, "newborn slot is set");
+    S.clock = 100.0;
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    CHECK(ui_state_dispatch(&S, "setup begin lab", resp, sizeof resp, &page, &err) == UI_OK, "lab opens (welcome)");
+    CHECK(progression_lab_why(&S) == LAB_WELCOME, "welcome owed reads LAB_WELCOME");
+    setup_lab_goto(&S, SETUP_PG_LAB_TUBE);
+    int n1 = S.n_fish;
+    pt_world_to_panel(PAGE_X + SETUP_LAB_BTN_X + SETUP_LAB_BTN_W / 2, PAGE_Y + SETUP_LAB_BTN_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on POUR accepted (welcome)");
+    CHECK(setup_active() && setup_is_lab(), "WELCOME keeps the lab up");
+    CHECK(S.n_fish == n1, "WELCOME adds no fry");
+    pt_world_to_panel(PAGE_X + LAB_L + SETUP_LAB_BACK_W / 2, PAGE_Y + SETUP_LAB_BACK_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on BACK accepted (welcome)");
+    CHECK(setup_active() && setup_is_lab() && setup_page() == SETUP_PG_LAB_NAME, "BACK still walks to NAME on WELCOME");
+    progression_newborn_done(&S);
+
+    /* Reject: the tank is at the keeper's cap (five fish). The lab still opens to say TANK FULL;
+       POUR refuses and adds no fry; BACK still walks to NAME. */
+    setup_cancel(&S);
+    tank_init(&S, 20261219u);
+    while (S.n_fish < POP_CAP) if (tank_add_fish(&S, 0, 1) < 0) break;
+    S.sd_unlocks |= SD_ITEM_LAB;
+    S.sd_balance = 5000;
+    progression_newborn_done(&S);
+    S.clock = 100.0;
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    CHECK(ui_state_dispatch(&S, "setup begin lab", resp, sizeof resp, &page, &err) == UI_OK, "lab opens (full)");
+    CHECK(progression_lab_why(&S) == LAB_FULL, "full tank reads LAB_FULL");
+    setup_lab_goto(&S, SETUP_PG_LAB_TUBE);
+    int n2 = S.n_fish;
+    pt_world_to_panel(PAGE_X + SETUP_LAB_BTN_X + SETUP_LAB_BTN_W / 2, PAGE_Y + SETUP_LAB_BTN_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on POUR accepted (full)");
+    CHECK(setup_active() && setup_is_lab(), "FULL keeps the lab up");
+    CHECK(S.n_fish == n2, "FULL adds no fry");
+    pt_world_to_panel(PAGE_X + LAB_L + SETUP_LAB_BACK_W / 2, PAGE_Y + SETUP_LAB_BACK_Y + SETUP_BTN_H / 2, &px, &py);
+    S.clock += 1.0;
+    CHECK(finger_tap(&S, px, py, resp, sizeof resp, &page, &err) == UI_OK, "tap on BACK accepted (full)");
+    CHECK(setup_active() && setup_is_lab() && setup_page() == SETUP_PG_LAB_NAME, "BACK still walks to NAME on FULL");
+    setup_cancel(&S);
+    return fails - start;
+}
+
 static int selftest_extra(void) {
     int start = fails;
     char resp[MAX_RESP], buf[MAX_RESP];
@@ -986,6 +1131,7 @@ int selftest_ui_state(void) {
     fails += selftest_card_blank_tap();
     fails += selftest_light_startle();
     fails += selftest_setup_remote_finger();
+    fails += selftest_lab_tube_finger();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;
