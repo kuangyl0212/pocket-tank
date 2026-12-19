@@ -354,6 +354,44 @@ static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
                 }
                 if (!tank_decor_in(t, (int)id)) progression_unshelve(t, (int)id);  /* idempotent: already in, no-op */
                 setup_begin_place(t, (int)id);
+            } else if (!strcmp(sub2, "rename")) {
+                long slot;
+                if (!strict_int(val2, &slot) || slot < 0 || slot >= t->n_fish) {
+                    *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+                }
+                setup_begin_rename(t, (int)slot);
+            } else if (!strcmp(sub2, "critrename")) {
+                long k;
+                if (!strict_int(val2, &k) || k < 0 || k >= CRIT_NAME_N) {
+                    *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+                }
+                if (!(t->sd_unlocks & tank_crit_name_item((int)k))) {
+                    *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED;
+                }
+                setup_begin_crit_rename(t, (int)k);
+            } else if (!strcmp(sub2, "about")) {
+                long slot;
+                if (!strict_int(val2, &slot) || slot < 0 || slot >= t->n_fish) {
+                    *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+                }
+                setup_begin_about(t, (int)slot);
+            } else if (!strcmp(sub2, "evolve")) {
+                long slot;
+                if (!strict_int(val2, &slot) || slot < 0 || slot >= t->n_fish) {
+                    *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+                }
+                fish_t *f = &t->fish[slot];
+                /* the ready path needs a paragon-ready fish that is home; the
+                   fixture has none, so only this reject form is asserted here. */
+                if (f->away || !tank_evo_ready(f)) {
+                    *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG;
+                }
+                setup_begin_evolve_tank(t, (int)slot);
+            } else if (!strcmp(sub2, "lab")) {
+                if (!progression_lab_owned(t)) {
+                    *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED;
+                }
+                setup_begin_lab(t);
             } else {
                 *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
             }
@@ -366,7 +404,9 @@ static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
         if (!strict_int(val, &k) || k < 0 || k >= LOOK_N) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
         if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
         if (!setup_pick(t, (int)k)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-    } else if (!strcmp(sub, "name")) {
+    } else if (!strcmp(sub, "name") || !strcmp(sub, "text")) {
+        /* typed text into the open name page: the whole remainder, spaces and
+           UTF-8 kept as-is. */
         if (!setup_active()) { *err = UI_ERR_BUSY; return UI_ERR_BUSY; }
         if (!setup_type_text(t, val)) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
     } else {

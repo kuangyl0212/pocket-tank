@@ -390,6 +390,53 @@ static int selftest_gap_verbs(void) {
     CHECK(T.sd_balance == 10, "balance unchanged when short");
     T.sd_balance = 5000;  T.sd_unlocks |= SD_ITEM_BREED;
 
+    /* Task 4: growth entries: rename / critrename / about / evolve / lab, plus typed text. */
+    /* Review Focus 2: the bare form still starts the first-run wizard */
+    CHECK(d("setup begin") == UI_OK, "bare begin");
+    CHECK(setup_active() && !setup_is_lab(), "the first-run wizard, not a lab");
+    setup_cancel(&T);
+
+    /* rename / about open their page about that fish */
+    CHECK(d("setup begin rename 0") == UI_OK, "rename ok");
+    CHECK(setup_fish() == 0, "rename is about slot 0");
+    CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
+    setup_cancel(&T);
+    CHECK(d("setup begin about 0") == UI_OK, "about ok");
+    CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
+    setup_cancel(&T);
+
+    /* evolve: only the reject form is asserted here (no paragon-ready fish in the
+       fixture); the ready path is verified on device in Task 8. */
+    CHECK(d("setup begin evolve 0") == UI_ERR_BAD_ARG, "evolve not ready");
+    CHECK(!setup_active(), "evolve did not open a page");
+
+    /* the lab needs buying first: the Task 1 buy earlier in this fixture already
+       unlocked it, so the not-owned gate is checked with the bit stripped, then
+       restored for the open flow. */
+    T.sd_unlocks &= ~SD_ITEM_LAB;
+    CHECK(d("setup begin lab") == UI_ERR_NOT_OWNED, "lab not owned");
+    T.sd_unlocks |= SD_ITEM_LAB;
+    CHECK(d("setup begin lab") == UI_OK, "lab opens");
+    CHECK(setup_is_lab(), "the lab, not the wizard");
+    CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
+    setup_cancel(&T);
+
+    /* critrename: own the snail, open its name page; an unowned critter refuses. */
+    T.sd_unlocks |= SD_ITEM_SNAIL;
+    CHECK(d("setup begin critrename 0") == UI_OK, "critrename ok");
+    CHECK(setup_crit() == 0, "critrename is about slot 0");
+    CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
+    setup_cancel(&T);
+    CHECK(d("setup begin critrename 4") == UI_ERR_NOT_OWNED, "critrename not owned");
+
+    /* text travels whole; spaces and UTF-8 included: the App opens a rename
+       name page before typing, so the same flow is set up here. */
+    CHECK(d("setup begin rename 0") == UI_OK, "rename open for text");
+    CHECK(d("setup text 小 红") == UI_OK, "text ok");
+    CHECK(!strcmp(ui_page_name(g_page), "setup"), "reply which setup");
+    CHECK(setup_active(), "still on the page it typed into");
+    setup_cancel(&T);
+
     /* the shop line must still fit after everything above (Review Focus 4) */
     CHECK(ui_state_json(g_resp, sizeof g_resp, UI_PAGE_SHOP) == UI_OK, "shop json ok");
     CHECK(strlen(g_resp) <= 2040, "shop line fits");
