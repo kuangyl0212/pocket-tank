@@ -11,6 +11,7 @@
 
 #include "progression.h"
 #include "setup.h"
+#include "backgrounds.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -330,12 +331,75 @@ static int act_setup(tank_t *t, const char *arg, char *out, size_t cap,
 static int act_buy(tank_t *t, const char *arg, char *out, size_t cap,
                    int *page, int *err) {
     if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
-    long id;
-    if (!strict_int(arg, &id) || id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
-    if (t->sd_balance < progression_next_price(t, (int)id)) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
-    if (!progression_buy(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+
+    char sub[16];
+    size_t i = 0;
+    const char *p = arg;
+    while (*p && *p != ' ' && i < sizeof(sub) - 1) sub[i++] = *p++;
+    sub[i] = '\0';
+    const char *val = p;
+    while (*val == ' ') val++;
+
+    if (!strcmp(sub, "lab")) {
+        /* THE FISH LAB unlock: once per tank; refused again if owned, short if broke. */
+        if (progression_lab_owned(t)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (t->sd_balance < SD_PRICE_LAB) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+        if (!progression_lab_buy(t)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else if (!strcmp(sub, "breed")) {
+        /* SELECTIVE BREEDING unlock: once per tank; refused again if owned, short if broke. */
+        if (progression_breed_owned(t)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (t->sd_balance < SD_PRICE_BREED) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+        if (!progression_breed_buy(t)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else if (!strcmp(sub, "fry")) {
+        /* a fry from the shop's lucky-dip offer: index 0..FRY_OFFER_N-1. */
+        long k;
+        if (!strict_int(val, &k) || k < 0 || k >= FRY_OFFER_N) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (!progression_fry_for_sale(t)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        fry_offer_t o;
+        progression_fry_offer((int)k, &o);
+        if (o.sold) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (t->sd_balance < SD_PRICE_FRY) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+        if (!progression_buy_fry(t, (int)k)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else {
+        /* legacy catalogue row: `buy <id>` (the SD_ITEMS rows). */
+        long id;
+        if (!strict_int(arg, &id) || id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (t->sd_balance < progression_next_price(t, (int)id)) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+        if (!progression_buy(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    }
+    progression_settings_changed();
     *page = UI_PAGE_SHOP;
     return snap_page(out, cap, UI_PAGE_SHOP);
+}
+
+static int act_bg(tank_t *t, const char *arg, char *out, size_t cap,
+                  int *page, int *err) {
+    if (!*arg) { *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD; }
+
+    char sub[16];
+    size_t i = 0;
+    const char *p = arg;
+    while (*p && *p != ' ' && i < sizeof(sub) - 1) sub[i++] = *p++;
+    sub[i] = '\0';
+    const char *val = p;
+    while (*val == ' ') val++;
+
+    long bg;
+    if (!strict_int(val, &bg) || bg < 0 || bg >= BG_N) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+
+    if (!strcmp(sub, "buy")) {
+        /* Open Water (0) is free: only the paid rows are sold here. */
+        if (bg == BG_OPEN) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (t->sd_balance < SD_PRICE_BG) { *err = UI_ERR_SHORT; return UI_ERR_SHORT; }
+        if (!progression_bg_buy(t, (int)bg)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else if (!strcmp(sub, "use")) {
+        if (!progression_bg_use(t, (int)bg)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else {
+        *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
+    }
+    progression_settings_changed();
+    *page = UI_PAGE_SETTINGS;
+    return snap_page(out, cap, UI_PAGE_SETTINGS);
 }
 
 static int act_sell(tank_t *t, const char *arg, char *out, size_t cap,
@@ -444,6 +508,7 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         *page = UI_PAGE_CARD;
         rc = ui_state_json_slot(out, cap, UI_PAGE_CARD, slot);
     } else if (!strcmp(verb, "buy"))  { rc = act_buy(t, arg, out, cap, page, err); }
+    else if (!strcmp(verb, "bg"))     { rc = act_bg(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "sell")) { rc = act_sell(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "set"))  { rc = act_set(t, arg, out, cap, page, err); }
     else if (!strcmp(verb, "feed")) {

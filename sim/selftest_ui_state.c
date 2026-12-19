@@ -123,6 +123,13 @@ static void fresh_tank(void) {
     ui_port_remote_reset();
 }
 
+static char g_resp[MAX_RESP];
+static int  g_page;
+static int  d(const char *rest) {            /* the rest of the line, without the leading "ui " */
+    int err = UI_OK;
+    return ui_state_dispatch(&T, rest, g_resp, sizeof g_resp, &g_page, &err);
+}
+
 /* a well-formed object snapshot: opens and closes with braces, no leading clip. */
 static bool looks_json(const char *s) {
     while (*s == ' ' || *s == '\n') s++;
@@ -295,6 +302,50 @@ static int selftest_actions(void) {
     CHECK(!strcmp(ui_err_token(UI_ERR_NOT_OWNED), "not_owned"), "err token: not_owned");
     CHECK(!strcmp(ui_err_token(UI_ERR_BUSY), "busy"), "err token: busy");
     CHECK(!strcmp(ui_err_token(UI_ERR_BAD_CMD), "bad_cmd"), "err token: bad_cmd");
+    return fails - start;
+}
+
+/* Task 1: shop verbs the App sends remotely - fry offers, the lab and breed
+ * unlocks, and the background buy/use. The local panel keeps its own close
+ * action; the remote side answers with the refreshed page and an EVT. Tasks 2-5
+ * append their own paragraphs to this same function. */
+static int selftest_gap_verbs(void) {
+    int start = fails;
+    fresh_tank();
+    long v;
+
+    /* buy fry: 200 from the wallet, one offer sold, a welcome owed */
+    T.sd_balance = 500; progression_fry_open(&T);
+    CHECK(d("buy fry 0") == UI_OK, "buy fry ok");
+    CHECK(j_int(g_resp, "left", &v) && v == 2, "one fry left the counter");
+    CHECK(progression_newborn() >= 0, "the welcome is owed");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
+
+    /* short: nothing moves */
+    T.sd_balance = 100;
+    CHECK(d("buy fry 1") == UI_ERR_SHORT, "fry short");
+    CHECK(j_int(g_resp, "left", &v) && v == 2, "counter unchanged");
+
+    /* unlocks, second attempt refused */
+    T.sd_balance = 5000;
+    CHECK(d("buy lab") == UI_OK, "lab ok");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
+    CHECK(d("buy lab") == UI_ERR_NOT_OWNED, "lab twice");
+    CHECK(d("buy breed") == UI_OK, "breed ok");
+    CHECK(!strcmp(ui_page_name(g_page), "shop"), "reply which shop");
+
+    /* backgrounds */
+    CHECK(d("bg buy 1") == UI_OK, "bg buy");
+    CHECK(d("settings") == UI_OK, "settings ok");
+    CHECK(j_int(g_resp, "bg", &v) && v == 1, "bg in use");
+    CHECK(d("bg use 2") == UI_ERR_NOT_OWNED, "bg not owned");
+
+    /* the App must never send a catalogue id for the BREED/LAB rows */
+    CHECK(d("buy 13") == UI_ERR_BAD_ARG, "buy 13 stays bad_arg");
+
+    /* the shop line must still fit after everything above (Review Focus 4) */
+    CHECK(ui_state_json(g_resp, sizeof g_resp, UI_PAGE_SHOP) == UI_OK, "shop json ok");
+    CHECK(strlen(g_resp) <= 2040, "shop line fits");
     return fails - start;
 }
 
@@ -813,6 +864,7 @@ int selftest_ui_state(void) {
     fails = 0;
     fails += selftest_pages();
     fails += selftest_actions();
+    fails += selftest_gap_verbs();
     fails += selftest_extra();
     fails += selftest_name_utf8();
     fails += selftest_touch();
