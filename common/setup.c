@@ -132,7 +132,10 @@ static bool s_lab;             /* THE FISH LAB (0.4.3): the creator's pages abou
 static fish_t s_lab_fish;      /* ... the fish itself (lab_in / lab_out) */
 static bool s_lab_live, s_lab_wiggle;                 /* (the director's before / after, setup.h) */
 static uint32_t s_lab_key_last; static double s_lab_still;   /* THE LAB KEPT: the still part's key, and the moment it was last new (both buffers draw that one moment) */
-static int page_fish(void) { return s_lab ? SETUP_LAB_SLOT : s_birth || s_rename || s_about ? s_fish : s_place ? 0 : s_page <= SETUP_PG_NAME_A ? 0 : 1; }
+/* the reveal stands on the rename page's number with no flow flag of its own, so
+   without `s_evo` first this answered 1 for a reveal about any other fish (the
+   phone mirrors that number: `ui setup` must name the fish the page is about) */
+static int page_fish(void) { return s_lab ? SETUP_LAB_SLOT : s_evo ? s_fish : s_birth || s_rename || s_about ? s_fish : s_place ? 0 : s_page <= SETUP_PG_NAME_A ? 0 : 1; }
 /* the name a name page turns: the fish's, or the critter's (0.4.2) - both FISH_NAME_MAX + 1 bytes, lowercase inside */
 static char *page_name(tank_t *t) { return s_crit >= 0 ? t->crit_name[s_crit] : t->fish[page_fish()].name; }
 static const char *page_name_c(const tank_t *t) { return s_crit >= 0 ? t->crit_name[s_crit] : t->fish[page_fish()].name; }
@@ -539,13 +542,15 @@ static int   s_st_axis;            /* the handle this drag has taken: 0 none yet
 static bool  s_st_press;           /* this press began on the stage */
 static float s_st_v0, s_st_last;   /* the value where the drag took it; the last one set (the tick at a named value) */
 /* THE SETUP VIEW (companion native mirror): export the wizard's own state to
- * one plain struct; anything that is not a wizard page (rename, birth, lab,
- * place, about...) exports page -1. */
+ * one plain struct; the door flows export their own page too (birth 11..14,
+ * place 15, rename 16, about 17), because they are drawn on the tank's own
+ * glass. The lab (18..22) and the reveal carry a fish that is not in the tank:
+ * they need more than this struct (setup_view_put_lab, Task B). */
 void setup_view_get(setup_view_t *out) {
     if (!out) return;
     memset(out, 0, sizeof *out);
     out->page = -1;
-    if (!s_active || s_page < 0 || s_page >= SETUP_PG_N) return;   /* the wizard's own pages are 0..SETUP_PG_N-1 */
+    if (!s_active || s_page < 0 || s_page > SETUP_PG_ABOUT) return;   /* the wizard's pages and the doors */
     out->page = (int16_t)s_page;
     out->slot = (int8_t)s_slot;
     out->kbd = (uint8_t)s_kbd;
@@ -556,15 +561,25 @@ void setup_view_get(setup_view_t *out) {
     out->note_until_ms = s_same_note_until > 0.0 ? (uint32_t)(s_same_note_until * 1000.0 + 0.5) : 0u;
 }
 /* Re-inject the view: a page in 0..SETUP_PG_N-1 reopens that wizard page;
- * anything else (NULL, page -1) leaves the setup off. The other flow flags
- * are all reset first. */
-void setup_view_put(tank_t *t, const setup_view_t *v) {
-    const bool on = v && v->page >= 0 && v->page < SETUP_PG_N;
+ * a door page (11..17) reopens that door, and needs what the view cannot carry:
+ * `fish` for the pages about a fish (11..14, 16, 17) and `item` for the place
+ * page (15). Anything else (NULL, page -1, a fish the tank does not have, an item
+ * that cannot be placed) leaves the setup off. The other flow flags are all
+ * reset first - a page rebuilt without its flag is not drawn at all, and
+ * page_fish() would hand render_setup a -1 to index. */
+void setup_view_put_flow(tank_t *t, const setup_view_t *v, int fish, int item) {
+    const int page = v ? (int)v->page : -1;
+    const bool wizard = page >= 0 && page < SETUP_PG_N;
+    const bool door = page >= SETUP_PG_BORN && page <= SETUP_PG_ABOUT;
+    const bool has_fish = t && fish >= 0 && fish < t->n_fish;
+    bool on = wizard;
+    if (door) on = page == SETUP_PG_PLACE ? (t && tank_decor_placeable(item)) : has_fish;
+
     s_birth = false; s_place = false; s_rename = false; s_about = false;
     s_lab = false; s_sdg = 0; s_evo = false; s_crit = -1; s_fish = -1; s_item = 0; s_ref = -1;
     s_down = false; s_spun = false; s_wh = 0; s_st_press = false; s_st_axis = 0;
     s_active = on;
-    if (on) {
+    if (on && wizard) {
         s_page = v->page;
         s_slot = v->slot < 0 ? 0 : v->slot >= FISH_NAME_MAX ? FISH_NAME_MAX - 1 : v->slot;
         s_kbd = v->kbd <= SETUP_KBD_PAGES ? v->kbd : SETUP_KBD_WHEEL;
@@ -573,10 +588,63 @@ void setup_view_put(tank_t *t, const setup_view_t *v) {
         s_st_can_undo = v->can_undo != 0;
         s_st_axis = v->st_axis <= 3 ? v->st_axis : 0;
         s_same_note_until = v->note_until_ms ? (double)v->note_until_ms / 1000.0 : 0.0;
+    } else if (on) {
+        s_page = page;
+        s_slot = 0; s_kbd = SETUP_KBD_WHEEL; s_typed = 0; s_kb_page = 0;
+        s_st_can_undo = false; s_same_note_until = 0.0;
+        s_wh_changed = WHEEL_NEVER;
+        s_crit = -1; s_renamed = 0; s_crit_renamed = 0;
+        if (page == SETUP_PG_PLACE) {                       /* the same dress setup_begin_place puts on */
+            s_place = true; s_item = item; s_sell_armed = false; s_moved = false;
+            s_plant_two = item == 0 && order_ref(t) >= 0;
+        } else if (page == SETUP_PG_RENAME) {               /* ... and setup_begin_rename */
+            s_rename = true; s_fish = fish;
+            memcpy(s_old_name, t->fish[fish].name, sizeof s_old_name);
+        } else if (page == SETUP_PG_ABOUT) {                /* ... and setup_begin_about */
+            s_about = true; s_fish = fish; s_about_at = t->clock;
+        } else {                                            /* ... and setup_begin_birth */
+            s_birth = true; s_fish = fish;
+        }
     } else {
         s_same_note_until = 0.0;
     }
     if (t) stage(t);
+}
+/* The wizard's own call: nothing but the page, exactly as before. A door page
+ * sent this way stays shut - use setup_view_put_flow for those. */
+void setup_view_put(tank_t *t, const setup_view_t *v) {
+    setup_view_put_flow(t, v, -1, -1);
+}
+/* THE LAB, re-injected (18..22): the pages are about a fry that is not in the
+ * tank (`s_lab_fish`, past every fish a full tank can hold), and the view's 8
+ * integers cannot carry a fish. `fry` is that fish, as the board exported it
+ * (`ui setup`'s "lab" object); NULL, a page outside 18..22, or a tank already
+ * holding the last slot (a sixth fish, where `setup_begin_lab` refuses too)
+ * leaves the setup off rather than drawing one fish's page over another's.
+ * The slot is written here as well as the copy: `lab_in` dresses the slot on
+ * the touch path, and this one may be drawn without a touch in between. */
+void setup_view_put_lab(tank_t *t, const setup_view_t *v, const fish_t *fry) {
+    const int page = v ? (int)v->page : -1;
+    const bool on = t && fry && page >= SETUP_PG_LAB_BODY && page <= SETUP_PG_LAB_TUBE &&
+                    t->n_fish <= SETUP_LAB_SLOT;
+
+    s_birth = false; s_place = false; s_rename = false; s_about = false;
+    s_lab = false; s_sdg = 0; s_evo = false; s_crit = -1; s_fish = -1; s_item = 0; s_ref = -1;
+    s_down = false; s_spun = false; s_wh = 0; s_st_press = false; s_st_axis = 0;
+    s_same_note_until = 0.0;
+    s_active = on;
+    if (!on) return;
+    s_lab = true;
+    s_page = page;
+    s_slot = v->slot < 0 ? 0 : v->slot >= FISH_NAME_MAX ? FISH_NAME_MAX - 1 : v->slot;
+    s_kbd = v->kbd <= SETUP_KBD_PAGES ? v->kbd : SETUP_KBD_WHEEL;
+    s_typed = v->typed ? 1 : 0;
+    s_kb_page = v->kb_page & 1;
+    s_st_can_undo = false;
+    s_wh_changed = WHEEL_NEVER;
+    s_lab_fish = *fry;
+    t->fish[SETUP_LAB_SLOT] = *fry;
+    stage(t);
 }
 static st_look_t st_look(const fish_t *f) { st_look_t l = { f->shape, f->fins, { f->body[0], f->body[1] }, { f->finl[0], f->finl[1], f->finl[2] } }; return l; }
 static void st_wear(fish_t *f, const st_look_t *l) { f->shape = l->shape; f->fins = l->fins; memcpy(f->body, l->body, 2); memcpy(f->finl, l->finl, 3); }
@@ -880,6 +948,26 @@ void setup_begin_evolve(tank_t *t, int fish) {
 }
 void setup_begin_evolve_tank(tank_t *t, int fish) { if (s_active) return; setup_begin_evolve(t, fish); if (setup_is_evolve()) s_evo_back = false; }
 bool setup_is_evolve(void) { return s_active && s_evo; }
+/* THE PHONE'S REVEAL (Task C, 2026-12-19): the reveal's page number is the
+ * rename page's (setup.h SETUP_PG_RENAME), so the flow token - not the page -
+ * is what says "this is the reveal". The phone builds it the way the board does
+ * (setup_begin_evolve), and `at_ms` puts it at the board's own phase: 0 = start
+ * it now, on the caller's clock. The tiles' faces and the three land times are
+ * the fish's and the table's, so the same build draws the same page. */
+void setup_view_put_evo(tank_t *t, const setup_view_t *v, int fish, uint32_t at_ms) {
+    (void)v;
+    setup_view_t shut; memset(&shut, 0, sizeof shut); shut.page = -1;
+    setup_view_put_flow(t, &shut, -1, -1);            /* the same reset every re-injection does */
+    if (!t || fish < 0 || fish >= t->n_fish) return;
+    s_sdg = 0; s_evo = true; s_step_at = -1e9; s_active = true; s_lab = false; s_birth = false;
+    s_place = false; s_rename = false; s_about = false; s_fish = fish; s_crit = -1;
+    s_page = SETUP_PG_RENAME; s_slot = 0; s_wh_changed = WHEEL_NEVER; s_wh = 0; s_down = false; s_renamed = 0;
+    s_evo_at = s_evo_step = at_ms ? (double)at_ms / 1000.0 : t->clock;
+    s_evo_sel = -1; s_evo_confirm = false; s_evo_none = false; s_evo_back = true;
+    const bool shown = (t->fish[fish].evo_offer & EVO_SHOWN) != 0;
+    for (int k = 0; k < 3; k++) { s_evo_open[k] = shown ? -1 : EVO_OPEN0[k]; s_evo_land[k] = shown ? -1 : EVO_LAND0[k]; s_evo_tick[k] = -1; s_evo_chimed[k] = shown; }
+    stage(t);
+}
 static void evo_end(tank_t *t) {
     s_evo_loop = false; s_evo_live = false;             /* (the bench's flags end with the page: the next reveal is the keeper's) */
     if (s_fish >= 0 && s_fish < t->n_fish && evo_now(t) >= s_evo_land[0]) progression_evo_shown(t, s_fish);   /* (once a tile has landed the three are

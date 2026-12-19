@@ -156,10 +156,12 @@ int  setup_fish(void);                   /* the fish the current page is about (
 void setup_cancel(tank_t *t);            /* drop the pages; the save still says pending */
 /* THE SETUP VIEW (companion native mirror): the wizard's own state as one
  * plain struct, exported for the App snapshot and re-injected from it. The
- * wizard's own pages are 0..SETUP_PG_N-1; any other flow (rename, birth,
- * lab, place, about...) exports page -1. */
+ * wizard's own pages are 0..SETUP_PG_N-1; the doors (birth 11..14, place 15,
+ * rename 16, about 17) export their own page number since 2026-12-19. The lab
+ * (18..22) and the reveal are not in this struct: they carry a fish that is not
+ * in the tank (setup_view_put_lab, Task B). */
 typedef struct setup_view {
-    int16_t  page;          /* SETUP_PG_* 0..SETUP_PG_N-1 while exportable; -1 = not a wizard page */
+    int16_t  page;          /* SETUP_PG_* : 0..SETUP_PG_N-1 the wizard, 11..17 the doors; -1 = nothing */
     int8_t   slot;          /* name pages: the wheel slot 0..FISH_NAME_MAX-1 */
     uint8_t  kbd;           /* SETUP_KBD_WHEEL / _GRID / _PAGES */
     uint8_t  typed;         /* 1 once the keeper typed over the default name */
@@ -170,7 +172,20 @@ typedef struct setup_view {
 } setup_view_t;
 
 void setup_view_get(setup_view_t *out);
-void setup_view_put(tank_t *t, const setup_view_t *v);
+void setup_view_put(tank_t *t, const setup_view_t *v);   /* the wizard's pages only (0..SETUP_PG_N-1) */
+/* ... and the doors: the view plus what it cannot carry. `fish` is the page's
+ * fish (11..14, 16, 17; ignored on 0..10 and on 15), `item` the SD item the
+ * place page is about (15). A fish the tank does not have, an item that cannot
+ * be placed, or any other page leaves the setup off. */
+void setup_view_put_flow(tank_t *t, const setup_view_t *v, int fish, int item);
+/* ... and the reveal, which the flow token names (`evolve`) while its page
+ * number is the rename page's: the phone rebuilds it the way setup_begin_evolve
+ * does, and `at_ms` puts it at the board's phase (0 = now, on our clock). */
+void setup_view_put_evo(tank_t *t, const setup_view_t *v, int fish, uint32_t at_ms);
+/* ... and the lab, whose pages are about a fry that is not in the tank: `fry`
+ * is that fish as the board exported it (ui_state.c "lab"). A NULL fry, a page
+ * outside 18..22, or a tank already at SETUP_LAB_SLOT refuses the page. */
+void setup_view_put_lab(tank_t *t, const setup_view_t *v, const fish_t *fry);
 /* the name page's two REJECTED designs of 2026-09-13, kept to be shown (the
  * episode 6 shoot; director `kbd`): 1 = the first cut, a 7 x 4 grid of 46 x 34
  * px keys on a panel with BACK / NEXT under it ("rarely" hittable, DEL kept

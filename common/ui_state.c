@@ -189,6 +189,24 @@ static const char *setup_flow_token(void) {
     }
 }
 
+/* THE LAB'S FRY (Task B, 2026-12-19): the lab's pages are about a fish that is
+ * not in the tank, so `setup_view_t`'s 8 integers cannot carry it and the phone
+ * cannot draw those pages from `page` alone. Appended as its own object - the
+ * keys above it keep their places - and null whenever the lab is shut, so an
+ * older phone reads the reply it always did. */
+static void json_lab(jb_t *b) {
+    const fish_t *f = setup_lab_fish();
+    if (!f) { jb_put(b, "null"); return; }
+    jb_put(b, "{\"shape\":%u,\"fins\":%u,\"pattern\":%u,", (unsigned)f->shape, (unsigned)f->fins, (unsigned)f->pattern);
+    jb_put(b, "\"body\":[%u,%u],", (unsigned)f->body[0], (unsigned)f->body[1]);
+    jb_put(b, "\"finl\":[%u,%u,%u],", (unsigned)f->finl[0], (unsigned)f->finl[1], (unsigned)f->finl[2]);
+    jb_put(b, "\"color\":%lu,\"fin\":%lu,\"accent\":%lu,",
+           (unsigned long)f->color, (unsigned long)f->fin, (unsigned long)f->accent);
+    jb_put(b, "\"preset\":%d,\"name\":", f->preset);
+    jb_str(b, f->name);
+    jb_put(b, "}");
+}
+
 static void json_setup(jb_t *b) {
     const char *nm = "";
     int f = setup_fish();
@@ -202,6 +220,8 @@ static void json_setup(jb_t *b) {
     jb_put(b, "\"newborn\":%d,", progression_newborn());
     jb_put(b, "\"name\":");
     jb_str(b, nm);
+    jb_put(b, ",\"lab\":");
+    json_lab(b);
     jb_put(b, "}");
 }
 
