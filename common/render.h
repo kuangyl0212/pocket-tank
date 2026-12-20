@@ -296,6 +296,14 @@ void render_breed_pick(const tank_t *t, int fish);
 void render_breed_show_pair(const tank_t *t, int a, int b);
 void render_breed_close(void);
 void render_breed_card(const tank_t *t, uint16_t *fb, int stride);
+
+/* ---- the App mirror of the BREEDING tool's glass (2026-12-20 round 2) ----
+   g_bp (render.c) is a file static; the App's native renderer draws from a
+   tank_t copy, so its g_bp is always zero. These carry the display fields.
+   Wire/array order: [on, set, a, pa, pb, say]; say = (t->clock < g_bp.say_until). */
+#define BREED_MIRROR_N 6
+void render_breed_mirror_get(const tank_t *t, int *out, int n);
+void render_breed_mirror_put(const tank_t *t, const int *in, int n);
 #define RENDER_SIDE_GAP 6          /* the NEXT arrow off the card (0.3.9) */
 /* GIVE on the stat card (0.4, Strato 2026-11-01; a toolbox tile since 0.4.2): while the tank is linked, GIVE -> the GIVE
  * modal (CONFIRM / PICK -> ASKING, a tap takes it back -> GIVEN). render_give_hit is its tile's tap test while a fish's

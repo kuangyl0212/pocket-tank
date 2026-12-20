@@ -19210,6 +19210,37 @@ void render_breed_card(const tank_t *t, uint16_t *fb, int stride) {
         button(c, X + W - 12 - BW, BY, BW, BH, 0x1c2f36, EDGE, "DONE", 2);
     }
 }
+
+/* ---- the App mirror of the BREEDING tool's glass (2026-12-20 round 2) ----
+   g_bp is a file static; the App's native renderer draws from a tank_t copy, so
+   its g_bp is always zero. get reads the six display fields [on, set, a, pa,
+   pb, say]; put restores them. put NEVER writes g_bp.opened (the card-open
+   press stamp lives only on the board) and never modifies t or t->tool: the
+   mirror only reproduces the drawn frame, it cannot drive a tap or a tool
+   switch. */
+void render_breed_mirror_get(const tank_t *t, int *out, int n) {
+    if (out == NULL || n <= 0) return;
+    for (int i = 0; i < n; i++) out[i] = 0;
+    if (n > 0) out[0] = g_bp.on ? 1 : 0;
+    if (n > 1) out[1] = g_bp.set ? 1 : 0;
+    if (n > 2) out[2] = (int)g_bp.a;
+    if (n > 3) out[3] = (int)g_bp.pa;
+    if (n > 4) out[4] = (int)g_bp.pb;
+    if (n > 5) out[5] = (t && t->clock < g_bp.say_until) ? 1 : 0;
+}
+
+void render_breed_mirror_put(const tank_t *t, const int *in, int n) {
+    if (in == NULL || n < BREED_MIRROR_N) {
+        g_bp.on = false; g_bp.set = false; g_bp.a = 0; g_bp.pa = 0; g_bp.pb = 0; g_bp.say_until = -1.0;
+        return;
+    }
+    g_bp.on  = in[0] != 0;
+    g_bp.set = in[1] != 0;
+    g_bp.a   = (uint32_t)in[2];
+    g_bp.pa  = (uint32_t)in[3];
+    g_bp.pb  = (uint32_t)in[4];
+    g_bp.say_until = in[5] ? (t ? t->clock : 0.0) + 2.0 : -1.0;
+}
 #ifdef TANK_P4
 #undef render_milestones
 #undef render_milestones_tap

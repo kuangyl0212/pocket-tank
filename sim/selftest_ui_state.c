@@ -35,6 +35,9 @@ static tank_t T;
 static int fails;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", (msg)); fails++; } } while (0)
 
+/* Bug 4 round 2: frame buffers for the board-vs-mirror pixel parity checks. */
+static uint16_t fba[TANK_W * TANK_H], fbb[TANK_W * TANK_H], fbc[TANK_W * TANK_H];
+
 #define MAX_RESP 2100
 
 /* ---- minimal JSON reader (one value at a time; enough for these snapshots) ---- */
@@ -1176,6 +1179,151 @@ static int selftest_setup_slot(void) {
    visible state over `evt ui`'s appended `octo` array. The mirror get/put must
    round-trip the on/off body, pose, expression, dig/hide/den/lane/camo/raise
    states; put(NULL) clears the board body, an on mirror paints its picture. */
+/* Bug 4 round 2 (2026-12-20): the breeding tool's glass state lives in a
+ * render.c file static (g_bp). The App's native renderer draws from a tank_t
+ * copy, so its g_bp is always zero: fish cannot be picked, the tool cannot be
+ * exited. render_breed_mirror_get/put carry the six display fields
+ * [on, set, a, pa, pb, say] across processes; a nil/short put clears to the
+ * plain-tool state. */
+static int selftest_breed_mirror(void) {
+    int start = fails;
+    int m[BREED_MIRROR_N], m2[BREED_MIRROR_N];
+
+    fresh_tank();
+    T.n_fish = 2;
+    T.fish[0].x = 120.0f; T.fish[0].y = 150.0f; T.fish[0].away = false; T.fish[0].born_away = false;
+    T.fish[0].uid = 101; T.fish[0].stage = STAGE_ADULT;
+    T.fish[1].x = 280.0f; T.fish[1].y = 160.0f; T.fish[1].away = false; T.fish[1].born_away = false;
+    T.fish[1].uid = 202; T.fish[1].stage = STAGE_ADULT;
+    T.sd_balance = 100;
+    tank_set_tool(&T, TOOL_BREED);
+    render_breed_tool_up(&T);
+
+    /* 1. tool just picked up: the mirror is all zero */
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 0 && m[5] == 0,
+          "breed mirror: tool_up reads all zero");
+
+    /* 2. pick the first fish: marked only (on=0, set=0, a=101) */
+    render_breed_pick(&T, 0);
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 101 && m[3] == 0 && m[4] == 0 && m[5] == 0,
+          "breed mirror: first pick marks fish 101");
+
+    /* 3. board frame vs no-mirror frame: the bug itself. The board kept the
+       marked ring; the App's g_bp is zero, so it draws the plain tool state. */
+    memset(fba, 0, sizeof fba);
+    render_tool_chip(&T, -1, fba, TANK_W);
+    render_breed_card(&T, fba, TANK_W);
+    render_breed_mirror_put(&T, NULL, 0);
+    render_breed_mirror_get(&T, m2, BREED_MIRROR_N);
+    CHECK(m2[0] == 0 && m2[1] == 0 && m2[2] == 0 && m2[3] == 0 && m2[4] == 0 && m2[5] == 0,
+          "breed mirror: put(NULL,0) clears every field");
+    memset(fbb, 0, sizeof fbb);
+    render_tool_chip(&T, -1, fbb, TANK_W);
+    render_breed_card(&T, fbb, TANK_W);
+    CHECK(memcmp(fba, fbb, sizeof fba) != 0,
+          "breed mirror: the no-mirror frame misses the marked ring (Bug 4)");
+
+    /* the no-mirror frame is the fresh tool_up frame: without the mirror the
+       App always draws the FIRST-FISH hint, never the marked state. */
+    memset(fbc, 0, sizeof fbc);
+    tank_set_tool(&T, TOOL_BREED);
+    render_breed_tool_up(&T);
+    render_tool_chip(&T, -1, fbc, TANK_W);
+    render_breed_card(&T, fbc, TANK_W);
+    CHECK(memcmp(fbb, fbc, sizeof fbb) == 0,
+          "breed mirror: no mirror = the fresh tool_up frame");
+
+    /* 4. mirror restored: read-back equals the wire array, frame equals board */
+    render_breed_mirror_put(&T, m, BREED_MIRROR_N);
+    render_breed_mirror_get(&T, m2, BREED_MIRROR_N);
+    for (int i = 0; i < BREED_MIRROR_N; i++) CHECK(m2[i] == m[i], "breed mirror: put(m) reads back m");
+    memset(fbb, 0, sizeof fbb);
+    render_tool_chip(&T, -1, fbb, TANK_W);
+    render_breed_card(&T, fbb, TANK_W);
+    CHECK(memcmp(fbb, fba, sizeof fbb) == 0,
+          "breed mirror: the mirrored frame matches the board frame byte-for-byte");
+
+    /* 5. second fish: the PAIR card opens (on=1, set=0, a=101, pa=101, pb=202) */
+    render_breed_pick(&T, 1);
+    render_breed_mirror_get(&T, m2, BREED_MIRROR_N);
+    CHECK(m2[0] == 1 && m2[1] == 0 && m2[2] == 101 && m2[3] == 101 && m2[4] == 202 && m2[5] == 0,
+          "breed mirror: second pick opens the PAIR card");
+    memset(fba, 0, sizeof fba);
+    render_tool_chip(&T, -1, fba, TANK_W);
+    render_breed_card(&T, fba, TANK_W);
+    render_breed_mirror_put(&T, NULL, 0);
+    memset(fbb, 0, sizeof fbb);
+    render_tool_chip(&T, -1, fbb, TANK_W);
+    render_breed_card(&T, fbb, TANK_W);
+    CHECK(memcmp(fba, fbb, sizeof fba) != 0, "breed mirror: no-mirror frame misses the PAIR card");
+    render_breed_mirror_put(&T, m2, BREED_MIRROR_N);
+    memset(fbb, 0, sizeof fbb);
+    render_tool_chip(&T, -1, fbb, TANK_W);
+    render_breed_card(&T, fbb, TANK_W);
+    CHECK(memcmp(fbb, fba, sizeof fbb) == 0,
+          "breed mirror: mirrored PAIR-card frame matches the board frame");
+
+    /* 6. say lapses: say_until = clock + 2.0; past that the hint falls back */
+    int say[BREED_MIRROR_N] = {0, 0, 0, 0, 0, 1};
+    render_breed_mirror_put(&T, say, BREED_MIRROR_N);
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[5] == 1, "breed mirror: say=1 reads back while fresh");
+    T.clock += 1.0;
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[5] == 1, "breed mirror: say still on after 1.0 s");
+    T.clock += 1.5;
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[5] == 0, "breed mirror: say lapses after 2.5 s");
+    int nosay[BREED_MIRROR_N] = {0};
+    render_breed_mirror_put(&T, nosay, BREED_MIRROR_N);
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[5] == 0, "breed mirror: say=0 clears say_until");
+
+    /* 7. high uid round-trips: the wire keeps the bit pattern through (int) */
+    T.fish[0].uid = 0x80000001u;
+    T.fish[1].uid = 0xFFFFFFF0u;
+    tank_set_tool(&T, TOOL_BREED);
+    render_breed_tool_up(&T);
+    render_breed_pick(&T, 0);
+    render_breed_pick(&T, 1);
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[2] == (int)0x80000001u && m[3] == (int)0x80000001u && m[4] == (int)0xFFFFFFF0u,
+          "breed mirror: high uid round-trips signed");
+    render_breed_mirror_put(&T, NULL, 0);
+    render_breed_mirror_put(&T, m, BREED_MIRROR_N);
+    render_breed_mirror_get(&T, m2, BREED_MIRROR_N);
+    for (int i = 0; i < BREED_MIRROR_N; i++) CHECK(m2[i] == m[i], "breed mirror: high uid put/get round-trips");
+    memset(fba, 0, sizeof fba);
+    render_tool_chip(&T, -1, fba, TANK_W);
+    render_breed_card(&T, fba, TANK_W);
+    render_breed_mirror_put(&T, NULL, 0);
+    memset(fbb, 0, sizeof fbb);
+    render_tool_chip(&T, -1, fbb, TANK_W);
+    render_breed_card(&T, fbb, TANK_W);
+    CHECK(memcmp(fba, fbb, sizeof fba) != 0, "breed mirror: high uid board frame misses the mirror");
+    render_breed_mirror_put(&T, m, BREED_MIRROR_N);
+    memset(fbb, 0, sizeof fbb);
+    render_tool_chip(&T, -1, fbb, TANK_W);
+    render_breed_card(&T, fbb, TANK_W);
+    CHECK(memcmp(fbb, fba, sizeof fbb) == 0,
+          "breed mirror: high uid mirrored frame matches the board frame");
+
+    /* 8. clear: nil put and a short (n < 6) put both clear to zero */
+    render_breed_mirror_put(&T, m, BREED_MIRROR_N);
+    render_breed_mirror_put(&T, NULL, 0);
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 0 && m[5] == 0,
+          "breed mirror: put(NULL,0) leaves all zero");
+    render_breed_mirror_put(&T, m, 5);
+    render_breed_mirror_get(&T, m, BREED_MIRROR_N);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 0 && m[3] == 0 && m[4] == 0 && m[5] == 0,
+          "breed mirror: put(m,5) leaves all zero");
+
+    return fails - start;
+}
+
 static int selftest_octo_mirror(void) {
     int start = fails;
     octo_mirror_t m, m2;
@@ -1345,6 +1493,7 @@ int selftest_ui_state(void) {
     fails += selftest_setup_remote_finger();
     fails += selftest_lab_tube_finger();
     fails += selftest_setup_slot();
+    fails += selftest_breed_mirror();
     fails += selftest_octo_mirror();
     fails += selftest_critter_shelve();
     if (fails) {
