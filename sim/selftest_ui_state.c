@@ -158,6 +158,8 @@ static int selftest_pages(void) {
     CHECK(j_int(buf, "fish", &v), "setup: fish int");
     CHECK(j_int(buf, "newborn", &v), "setup: newborn int");
     CHECK(j_str(buf, "name", s, sizeof s), "setup: name string");
+    CHECK(strstr(buf, "\"slot\":") != NULL, "setup: snapshot carries the slot field");
+    CHECK(j_int(buf, "slot", &v) && v == 0, "setup: inactive page reports slot 0");
 
     /* --- shop snapshot --- */
     CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SHOP) == UI_OK, "shop json ok");
@@ -1117,6 +1119,36 @@ static int selftest_extra(void) {
     return fails - start;
 }
 
+/* THE SETUP VIEW'S SLOT IN `ui setup` (2026-12-20): the snapshot appends the cursor's slot, 0 while no
+   page is up; a rename page with the pick on slot 2 reports 2. The door flow keeps that slot when the
+   App rebuilds the page from the view. */
+static int selftest_setup_slot(void) {
+    int start = fails;
+    static tank_t S;
+    char buf[MAX_RESP];
+    long slot;
+
+    tank_init(&S, 20261220u);
+    while (S.n_fish < 2) if (tank_add_fish(&S, 0, 1) < 0) break;
+    S.clock = 100.0;
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    setup_cancel(&S);
+
+    /* inactive: no page up -> slot 0 */
+    CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETUP) == UI_OK, "setup json ok");
+    CHECK(j_int(buf, "slot", &slot) && slot == 0, "setup: inactive reports slot 0");
+
+    /* rename page with the pick on slot 2 -> slot 2 */
+    setup_begin_rename(&S, 1);
+    setup_activate(&S, SETUP_HIT_SLOT0 + 2);
+    CHECK(setup_active() && setup_slot() == 2, "rename opens with the pick on slot 2");
+    CHECK(ui_state_json(buf, sizeof buf, UI_PAGE_SETUP) == UI_OK, "setup json ok (rename up)");
+    CHECK(j_int(buf, "slot", &slot) && slot == 2, "setup: rename up reports slot 2");
+    setup_cancel(&S);
+    return fails - start;
+}
+
 int selftest_ui_state(void) {
     fresh_tank();
     fails = 0;
@@ -1132,6 +1164,7 @@ int selftest_ui_state(void) {
     fails += selftest_light_startle();
     fails += selftest_setup_remote_finger();
     fails += selftest_lab_tube_finger();
+    fails += selftest_setup_slot();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

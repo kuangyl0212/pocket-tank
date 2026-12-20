@@ -222,6 +222,10 @@ static void json_setup(jb_t *b) {
     jb_str(b, nm);
     jb_put(b, ",\"lab\":");
     json_lab(b);
+    /* (2026-12-20, appended after `lab`: the cursor's slot, so the App mirror of a name page lights the
+       slot the board is on even before the next `evt ui` heartbeat; an older phone reading only the
+       keys before it is unaffected. 0 while no page is up.) */
+    jb_put(b, ",\"slot\":%d", setup_active() ? setup_slot() : 0);
     jb_put(b, "}");
 }
 

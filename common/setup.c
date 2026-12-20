@@ -591,7 +591,10 @@ void setup_view_put_flow(tank_t *t, const setup_view_t *v, int fish, int item) {
         s_same_note_until = v->note_until_ms ? (double)v->note_until_ms / 1000.0 : 0.0;
     } else if (on) {
         s_page = page;
-        s_slot = 0; s_kbd = SETUP_KBD_WHEEL; s_typed = 0; s_kb_page = 0;
+        /* (2026-12-20, the App mirror: a door name page carries the picked slot like the wizard's and the
+           lab's; resetting it to 0 lit the first letter whatever slot was picked) */
+        s_slot = v->slot < 0 ? 0 : v->slot >= FISH_NAME_MAX ? FISH_NAME_MAX - 1 : v->slot;
+        s_kbd = SETUP_KBD_WHEEL; s_typed = 0; s_kb_page = 0;
         s_st_can_undo = false; s_same_note_until = 0.0;
         s_wh_changed = WHEEL_NEVER;
         s_crit = -1; s_renamed = 0; s_crit_renamed = 0;

@@ -9,6 +9,7 @@
 static tank_t T;
 static uint16_t fb_live[TANK_W * TANK_H];
 static uint16_t fb_mirror[TANK_W * TANK_H];
+static uint16_t fb_slot0[TANK_W * TANK_H];   /* the rename page with the pick on slot 0 (the bug's picture) */
 static int fails;
 
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", (msg)); fails++; } } while (0)
@@ -46,6 +47,36 @@ static void door_pages(void) {
     CHECK(setup_active() && setup_is_rename() && setup_page() == SETUP_PG_RENAME, "rename rebuilt from the view");
     shot_mirror();
     CHECK(memcmp(fb_live, fb_mirror, sizeof fb_live) == 0, "rename pixel parity");
+
+    /* THE PICKED SLOT ON THE RENAME PAGE (2026-12-20): a tap on the third letter moves the board's
+       pick to slot 2; the view exports that slot; a page rebuilt from the view lights the same slot
+       rather than the first one. A slot out of range clamps the same way the wizard's does. */
+    two_fry(100.0);
+    setup_cancel(&T);
+    setup_begin_rename(&T, 1);
+    shot_live();
+    memcpy(fb_slot0, fb_live, sizeof fb_live);          /* slot 0: the pick on the first letter */
+    setup_activate(&T, SETUP_HIT_SLOT0 + 2);            /* tap the third letter */
+    CHECK(setup_slot() == 2, "rename: a tap on the third letter moves the pick to slot 2");
+    shot_live();
+    CHECK(memcmp(fb_slot0, fb_live, sizeof fb_live) != 0, "rename: slot 2 is drawn differently from slot 0 (the light moved)");
+    setup_view_get(&v);
+    CHECK(v.page == SETUP_PG_RENAME && v.slot == 2, "rename exports the slot the pick is on");
+    setup_cancel(&T);
+    setup_view_put_flow(&T, &v, 1, 0);
+    CHECK(setup_slot() == 2, "rename rebuilt from the view keeps slot 2 (the door flow used to reset it to 0)");
+    shot_mirror();
+    CHECK(memcmp(fb_live, fb_mirror, sizeof fb_live) == 0, "rename with slot 2: pixel parity");
+    v.slot = 0;
+    setup_view_put_flow(&T, &v, 1, 0);
+    CHECK(setup_slot() == 0, "slot 0 still rebuilt as 0");
+    v.slot = 99;
+    setup_view_put_flow(&T, &v, 1, 0);
+    CHECK(setup_slot() == FISH_NAME_MAX - 1, "a slot past the last letter clamps to the last");
+    v.slot = -3;
+    setup_view_put_flow(&T, &v, 1, 0);
+    CHECK(setup_slot() == 0, "a slot below 0 clamps to 0");
+    setup_cancel(&T);
 
     /* ABOUT (17) */
     two_fry(100.0);
