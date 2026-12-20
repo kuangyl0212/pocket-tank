@@ -902,9 +902,11 @@ void octopus_mirror_put(const octo_mirror_t *m) {
     const int growth = m->growth < 0 ? 0 : m->growth > 255 ? 255 : m->growth;
     const float xlo = octo_i2f(m->xlo) / 10.0f, xhi = octo_i2f(m->xhi) / 10.0f;
     const float x = clampf(octo_i2f(m->x) / 10.0f, xlo, xhi);
-    if (!O.on || O.growth != growth) {
-        octopus_proto_set(1, growth, x, octo_i2f(m->floor) / 10.0f, xlo, xhi);
-    }
+    const float floor = octo_i2f(m->floor) / 10.0f;
+    /* Always lay the body out fresh: a same-growth re-put must not keep the
+       previous mirror's arm tips / joints / pose seed. proto_set resets the
+       whole static animal; the mirrored fields are overwritten after it. */
+    octopus_proto_set(1, growth, x, floor, xlo, xhi);
     O.x = clampf(x, O.xlo, O.xhi);
     O.y = octo_i2f(m->y) / 10.0f;
     O.floor = octo_i2f(m->floor) / 10.0f;

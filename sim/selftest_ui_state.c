@@ -1216,6 +1216,29 @@ static int selftest_octo_mirror(void) {
     octopus_mirror_put(&m2);
     CHECK(octopus_mode() == 3, "octo mirror: jet mode restores");
 
+    /* Same growth, changed pose/position: the body must be laid out fresh, no
+       arm tips / joints / pose seed from the previous mirror survive. After a
+       same-growth re-put the arm span must match a freshly proto_set reference;
+       stale tips would drag the span back toward the old body position. */
+    int sm[OCTO_MIRROR_N] = {0};
+    sm[0] = 1; sm[1] = 120;
+    sm[2] = 2100; sm[3] = 0; sm[4] = 3000; sm[5] = 600; sm[6] = 3400;
+    sm[9] = 0; sm[10] = 1;
+    octopus_mirror_from_ints(sm, &m2);
+
+    /* reference: fresh proto_set at the mirror's position, then the same fields */
+    octopus_proto_set(1, 120, 210.0f, 300.0f, 60.0f, 340.0f);
+    octopus_mirror_put(&m2);
+    const float span_ref = octopus_span();
+
+    /* stale path: body on at the SAME growth but another position; the second
+       mirror must reset the arm layout instead of keeping the old tips. */
+    octopus_proto_set(1, 120, 90.0f, 300.0f, 60.0f, 340.0f);
+    octopus_mirror_put(&m2);
+    const float span_stale = octopus_span();
+    CHECK(span_stale - span_ref <= 1.0f && span_ref - span_stale <= 1.0f,
+          "octo mirror: same-growth re-put lays arms out fresh (no stale tips)");
+
     return fails - start;
 }
 
