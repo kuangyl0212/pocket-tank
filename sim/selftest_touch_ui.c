@@ -448,6 +448,123 @@ static void test_chip_done_no_card(void) {
     CHECK(T.tool == TOOL_HAND, "bare hands again");
 }
 
+/* ---- SELECTIVE BREEDING: the breeding tool answers the glass (Bug 4) ---- */
+
+/* the synthetic-finger clock, advanced per gesture so the breed card's 0.2 s
+ * opening-tap W window never spends the next tap's press. */
+static double g_breed_clock = 1.0;
+
+/* one quick press + release at (x,y) through the common core; the tank clock
+ * advances monotonically between gestures. */
+static int breed_tap(float x, float y) {
+    g_breed_clock += 0.5;
+    T.clock = g_breed_clock;
+    touch_ui_clock(&U, g_breed_clock);
+    touch_ui_begin(&U, &T, x, y);
+    g_breed_clock += 0.05;
+    T.clock = g_breed_clock;
+    touch_ui_clock(&U, g_breed_clock);
+    return touch_ui_end(&U, &T, x, y);
+}
+
+static void two_fish_breed_setup(void) {
+    fresh();
+    T.n_fish = 2;
+    T.fish[0].x = 100.0f; T.fish[0].y = 150.0f; T.fish[0].away = false; T.fish[0].born_away = false;
+    T.fish[0].uid = 101; T.fish[0].stage = STAGE_ADULT;
+    T.fish[1].x = 220.0f; T.fish[1].y = 150.0f; T.fish[1].away = false; T.fish[1].born_away = false;
+    T.fish[1].uid = 102; T.fish[1].stage = STAGE_ADULT;
+    T.sd_unlocks |= SD_ITEM_BREED;
+    T.sd_balance = 100;
+    progression_newborn_done(&T);
+    render_breed_close();
+}
+
+static void test_breed_tool_flow(void) {
+    int r;
+    /* 1. bare hand: tapping the fish opens its card (existing behavior unchanged) */
+    two_fish_breed_setup();
+    r = breed_tap(100.0f, 150.0f);
+    CHECK(touch_ui_selected(&U) == 0, "bare hand: tapping the fish opens its card");
+
+    /* 2. pick the breeding tool up from the card's toolbox tile */
+    int tx, ty, tw, th;
+    CHECK(render_tool_tile(&T, 0, TOOL_BREED, &tx, &ty, &tw, &th), "the breed tool tile box exists");
+    r = breed_tap(tx + tw / 2.0f, ty + th / 2.0f);
+    CHECK(r == TOUCH_UI_TOOL, "the tool tile picks up the breeding tool");
+    CHECK(T.tool == TOOL_BREED, "the breeding tool is in hand");
+    CHECK(touch_ui_last_tool(&U) == TOOL_BREED, "last tool is the breeding tool");
+    CHECK(touch_ui_selected(&U) == -1, "the card closed on tool pickup");
+
+    /* 3. tap the first fish: marked only, no PAIR card, no pair set */
+    r = breed_tap(100.0f, 150.0f);
+    CHECK(r == TOUCH_UI_BREED, "breeding tool: tapping the first fish marks it");
+    CHECK(touch_ui_selected(&U) == -1, "breeding tool: no card selected while marking");
+    CHECK(!render_breed_card_up(), "first fish marked: the PAIR card is not up");
+    CHECK(!T.breed_a && !T.breed_b, "marking a fish sets no pair yet");
+    breed_tap(100.0f, 150.0f);                 /* tap the same fish again: unmark */
+    breed_tap(100.0f, 150.0f);                 /* tap it again: marked back */
+
+    /* 4. tap the second fish: the PAIR card opens */
+    r = breed_tap(220.0f, 150.0f);
+    CHECK(r == TOUCH_UI_BREED, "breeding tool: tapping the second fish opens the PAIR card");
+    CHECK(render_breed_card_up(), "the PAIR card is up");
+
+    /* 5. PAIR them: the pair is set, 50 paid; PAIR again = UNPAIR, refunded, tool back */
+    const int CX = (TANK_W - 336) / 2, CY = (TANK_H - 268) / 2;
+    const int BY = CY + 268 - 12 - 17;
+    const int PX = CX + 12 + 75, RX = CX + 336 - 12 - 75;
+    r = breed_tap((float)PX, (float)BY);
+    CHECK(r == TOUCH_UI_BREED, "PAIR answers");
+    CHECK(T.breed_a == T.fish[0].uid && T.breed_b == T.fish[1].uid, "the pair is set");
+    CHECK(T.sd_balance == 50, "pairing paid 50");
+    CHECK(render_breed_card_up(), "the card stays up after pairing");
+    CHECK(T.tool == TOOL_BREED, "the tool stays in hand after pairing");
+
+    r = breed_tap((float)PX, (float)BY);       /* UNPAIR */
+    CHECK(r == TOUCH_UI_BREED, "UNPAIR answers");
+    CHECK(!T.breed_a && !T.breed_b, "UNPAIR clears the pair");
+    CHECK(T.sd_balance == 100, "the pair price was refunded");
+    CHECK(T.tool == TOOL_HAND, "UNPAIR puts the tool back in the box");
+    CHECK(!render_breed_card_up(), "the card closed");
+
+    /* 6. short of coins: the PAIR is refused, the tool stays in hand; CANCEL backs out */
+    T.sd_balance = 10;
+    T.tool = TOOL_BREED;
+    render_breed_tool_up(&T);
+    breed_tap(100.0f, 150.0f);
+    breed_tap(220.0f, 150.0f);
+    r = breed_tap((float)PX, (float)BY);       /* PAIR refused */
+    CHECK(r == TOUCH_UI_BREED, "refused PAIR still answers");
+    CHECK(!T.breed_a && !T.breed_b, "short of coins: no pair set");
+    CHECK(T.sd_balance == 10, "the balance is untouched");
+    CHECK(T.tool == TOOL_BREED, "the tool stays in hand on refusal");
+    r = breed_tap((float)RX, (float)BY);       /* CANCEL */
+    CHECK(T.tool == TOOL_HAND, "CANCEL puts the tool back");
+    CHECK(!render_breed_card_up(), "CANCEL closes the card");
+
+    /* 7. a visitor visiting: the tap is refused as a mate, the tool stays in hand */
+    T.tool = TOOL_BREED;
+    render_breed_tool_up(&T);
+    T.vis_used[0] = true;
+    T.fish[N_FISH_MAX].x = 160.0f; T.fish[N_FISH_MAX].y = 250.0f;
+    r = breed_tap(160.0f, 250.0f);
+    CHECK(r == TOUCH_UI_BREED, "a visitor tap answers");
+    CHECK(!T.breed_a, "a visitor marks no fish");
+    CHECK(T.tool == TOOL_BREED, "the tool stays in hand beside a visitor");
+
+    /* 8. the tool chip's DONE: back to bare hands through the breed flow */
+    CHECK(render_tool_chip_hit(&T, 5.0f, 5.0f), "the chip hit test covers the top-left");
+    r = breed_tap(5.0f, 5.0f);
+    CHECK(r == TOUCH_UI_BREED, "the chip DONE answers through the breed flow");
+    CHECK(T.tool == TOOL_HAND, "the chip DONE puts the tool back");
+    CHECK(touch_ui_last_tool(&U) == TOOL_HAND, "last tool is bare hand");
+
+    /* 9. bare hand once more: tapping the fish opens its card */
+    r = breed_tap(100.0f, 150.0f);
+    CHECK(touch_ui_selected(&U) == 0, "bare hand again: tapping the fish opens its card");
+}
+
 /* THE TOUCH RULE W window: the opening tap's double within 0.2 s is spent,
  * no matter how fast the keeper taps (touch_gate.h:68,75-79) */
 static void test_w_window_deport(void) {
@@ -566,6 +683,7 @@ int selftest_touch_ui(void) {
     test_knock_bypasses();
     test_octopus_body_card();
     test_chip_done_no_card();
+    test_breed_tool_flow();
     test_w_window_deport();
     test_w_window_name();
     test_w_window_shelve();

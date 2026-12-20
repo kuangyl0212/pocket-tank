@@ -113,11 +113,18 @@ non-numeric, missing or out-of-range pair replies `UI|err|bad_arg`.
 | `ui tap <x> <y>`           | one quick press + release through the full chain                        | `tank`    |
 | `ui knock <x> <y>`         | straight water tap; cards, fish and critters are never hit-tested      | `tank`    |
 | `ui card <x> <y>`          | card buttons only; see reply shape below                                 | `tank`    |
-| `ui tool hand\|sponge\|scissors` | pick up / put back a tool (`breed` is `bad_arg`)                  | `tank`    |
+| `ui tool hand\|sponge\|scissors\|breed` | pick up / put back a tool; `breed` is the pairing tool     | `tank`    |
 
 `ui drag` / `ui release` with no finger currently down are rejected
 (`bad_arg`); an off-glass point likewise. While a card is open the drag stroke
 never reaches the water.
+
+While the pairing tool is in hand (`tool=3`), the finger verbs feed the breed
+flow: `ui press` records the press stamp for the pair card's opening-tap guard,
+and `ui release` / `ui tap` route the point through the breed branch (mark a
+mate, open the PAIR card, PAIR / UNPAIR / CANCEL, or the chip DONE). The
+`release` / `tap` reply reports `{"act":<code>}` with `code = TOUCH_UI_BREED`
+when the flow answered the tap, `0` when nothing did.
 
 While a setup page is active, the finger verbs route to `setup_touch()` (the same
 rule as the real panel touch port): `press` / `drag` / `release` feed the
@@ -188,11 +195,11 @@ The `setup` and `octo` arrays ride the same emission rule as the other fields: t
 sent once the wizard or octopus state changes and then on the 1 s heartbeat while
 unchanged; it is quiet otherwise.
 
-`tool=3` (`TOOL_BREED`) is the pairing tool: it is not reachable through any
-remote verb (`ui tool breed` is `bad_arg`), but the engine can hold it while a
-board-side pairing flow runs. The EVT line mirrors the engine enum transparently
-rather than normalizing it; the App should treat an unknown tool value as
-"other tool" and must not assume 0..2.
+`tool=3` (`TOOL_BREED`) is the pairing tool: it is reachable through the
+`ui tool breed` verb, and a tap on the glass marks a mate, opens the PAIR card
+or answers its buttons through the breed flow. The EVT line mirrors the engine
+enum transparently rather than normalizing it; the App should treat an unknown
+tool value as "other tool" and must not assume 0..2.
 
 **Known gap (not this round):** a tap on a fish card's body or a critter's NAME
 sets an internal milestones intent, but it is **not** carried up to the App —

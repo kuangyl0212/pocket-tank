@@ -108,10 +108,17 @@ static int card_button_core(touch_ui_t *u, tank_t *t, float x, float y, bool sti
     if (!still) return TOUCH_UI_NONE;
 
     /* a tool in hand owns the glass: only its chip's DONE answers a tap
-     * (touch_port_ft3168.c:1174-1185). The breed tool's own card flow is its
-     * port's business; here it, too, answers only the chip. An ignored press
-     * drops any card that was up (ft3168:1176). */
+     * (touch_port_ft3168.c:1174-1185). The breeding tool's own pair flow
+     * answers the glass (ft3168:1178-1183, 1202); its chip DONE is that
+     * flow's first branch. An ignored press drops any card that was up
+     * (ft3168:1176). */
     if (t->tool != TOOL_HAND) {
+        if (t->tool == TOOL_BREED) {
+            u->sel = -1;
+            int b = render_breed_tap(t, x, y);
+            u->last_tool = t->tool;
+            return b == RENDER_BT_NONE ? TOUCH_UI_NONE : TOUCH_UI_BREED;
+        }
         if (render_tool_chip_hit(t, x, y)) {
             tank_set_tool(t, TOOL_HAND);
             u->last_tool = TOOL_HAND;
@@ -135,6 +142,7 @@ static int card_button_core(touch_ui_t *u, tank_t *t, float x, float y, bool sti
         int tl = render_tools_hit(t, sel, x, y);
         if (tl >= 0) {
             tank_set_tool(t, t->tool == tl ? TOOL_HAND : tl);
+            if (t->tool == TOOL_BREED) render_breed_tool_up(t);
             u->last_tool = t->tool;
             stamp_sel(u, -1);
             return TOUCH_UI_TOOL;
@@ -334,6 +342,7 @@ void touch_ui_begin(touch_ui_t *u, tank_t *t, float x, float y) {
     u->finger.press_y = u->finger.y = y;
     u->finger.press_us = u->now_us;
     touch_ui_press_snapshot(u, t);
+    if (t->tool == TOOL_BREED) render_tap_press(t->clock);   /* the breed card's opening-tap W window reads this press stamp */
     tank_touch_press(t);
 }
 

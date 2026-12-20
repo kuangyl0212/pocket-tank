@@ -43,6 +43,7 @@ enum {
     /* synthetic-finger release classifications (no board gesture maps to these) */
     TOUCH_UI_HOLD,               /* a still hold on the water: the fish come round it */
     TOUCH_UI_DECOR_HOLD,         /* a 700 ms still press on a piece: its placement page */
+    TOUCH_UI_BREED,              /* the breeding tool answered a glass tap: a mate marked, the pair card, PAIR/UNPAIR/CANCEL or the chip DONE */
 };
 
 /* a card up this long auto-dismisses (touch_port_ft3168.c:1367) */

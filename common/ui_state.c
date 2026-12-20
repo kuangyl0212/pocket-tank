@@ -89,6 +89,7 @@ static const char *btn_name(int act) {
     case TOUCH_UI_COLLECT:    return "collect";
     case TOUCH_UI_CARD_OPEN:  return "card";
     case TOUCH_UI_COIN:       return "coin";
+    case TOUCH_UI_BREED:      return "breed";
     default:                  return "";
     }
 }
@@ -793,8 +794,10 @@ int ui_state_dispatch(tank_t *t, const char *rest, char *out, size_t cap,
         if (!strcmp(v, "hand")) tool = TOOL_HAND;
         else if (!strcmp(v, "sponge")) tool = TOOL_SPONGE;
         else if (!strcmp(v, "scissors")) tool = TOOL_SCISSORS;
+        else if (!strcmp(v, "breed")) tool = TOOL_BREED;
         else { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
         ui_port_set_tool(t, tool);
+        if (tool == TOOL_BREED) render_breed_tool_up(t);
         jb_t b; jb_init(&b, out, cap); jb_put(&b, "{}");
         *page = UI_PAGE_TANK;
         rc = UI_OK;

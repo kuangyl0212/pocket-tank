@@ -636,9 +636,26 @@ static int selftest_touch_verbs(void) {
     rc = ui_state_dispatch(&T, "tool hand", resp, sizeof resp, &page, &err);
     CHECK(rc == UI_OK && T.tool == TOOL_HAND, "tool hand: bare hands again");
     rc = ui_state_dispatch(&T, "tool breed", resp, sizeof resp, &page, &err);
-    CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tool breed: bad_arg");
+    CHECK(rc == UI_OK && T.tool == TOOL_BREED, "tool breed: breeding tool in hand");
+    CHECK(!render_breed_card_up(), "tool breed: no pair card up without a pair");
     rc = ui_state_dispatch(&T, "tool", resp, sizeof resp, &page, &err);
     CHECK(rc != UI_OK && err == UI_ERR_BAD_ARG, "tool with no operand: bad_arg");
+
+    /* --- `tool breed` then `ui tap`: the synthetic press+release reaches the
+     * breed branch through the common core (the `ui tap` synthesized path) --- */
+    fresh_tank();
+    T.n_fish = 1; T.fish[0].x = 120.0f; T.fish[0].y = 150.0f; T.fish[0].away = false;
+    T.fish[0].uid = 101; T.fish[0].stage = STAGE_ADULT;
+    rc = ui_state_dispatch(&T, "tool breed", resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK && T.tool == TOOL_BREED, "breed tool picked up for the tap path");
+    int bpx, bpy; pt_world_to_panel(120.0f, 150.0f, &bpx, &bpy);
+    snprintf(cmd, sizeof cmd, "tap %d %d", bpx, bpy);
+    rc = ui_state_dispatch(&T, cmd, resp, sizeof resp, &page, &err);
+    CHECK(rc == UI_OK, "breed tap accepted");
+    long breed_act = -1;
+    CHECK(j_int(resp, "act", &breed_act), "breed tap reply carries an act code");
+    CHECK(breed_act == TOUCH_UI_BREED, "breed tap reports the BREED action");
+    CHECK(ui_port_selected_card() == -1, "breed tap: no card selected");
 
     /* --- `card` verb: a miss reports no_hit; a chip DONE reports a hit --- */
     fresh_tank();
