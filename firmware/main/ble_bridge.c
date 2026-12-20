@@ -32,6 +32,7 @@
 #include "progression.h"
 #include "render.h"
 #include "setup.h"
+#include "octopus.h"
 #include "ui_state.h"
 #include "touch_port.h"
 #include "net_remote.h"
@@ -583,12 +584,16 @@ void ble_bridge_poll(tank_t *t) {
        heartbeat while unchanged; the rest is quiet. 门控同 STAT：BLE 订阅者或
        Wi-Fi READY 二者其一。 */
     if (ble_event_stream_on(s_evt_notify, net_remote_active())) {
-        char line[176];
+        char line[320];
         const char *modal = render_give_modal_step(t) != RENDER_GM_OFF ? "give" : "";
         setup_view_t sv; setup_view_get(&sv);
+        octo_mirror_t mirror;
+        octopus_mirror_get(&mirror);
+        int octo[OCTO_MIRROR_N];
+        octopus_mirror_to_ints(&mirror, octo);
         const int len = ble_event_ui_step(&s_evt_ui, touch_port_selected(), t->tool, modal,
                         touch_port_battery(), touch_port_touch_lock(), t->night, &sv,
-                        esp_timer_get_time(), line, (int)sizeof line);
+                        esp_timer_get_time(), line, (int)sizeof line, octo, OCTO_MIRROR_N);
         if (len > 0) {
             if (net_remote_active()) remote_evt_reply(line, len);
             else notify_handle(s_evt_handle, line, len);

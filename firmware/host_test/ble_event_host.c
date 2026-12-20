@@ -9,12 +9,21 @@
 #include "ble_event.h"
 #include "tank.h"
 #include "setup.h"
+#include "octopus.h"
 
-static char got[256];
+static char got[320];
 static int fails;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n  got: \"%s\"\n", (msg), got); fails++; } } while (0)
 
 static setup_view_t no_setup(void) { setup_view_t v; memset(&v, 0, sizeof v); v.page = -1; return v; }
+
+/* Local wrapper: pass NULL octo (board reports no octopus) or a 25-int mirror. */
+static int ui_step(ble_event_ui_state_t *ui, int sel, int tool, const char *modal,
+                   bool pill, bool lock, bool night, const setup_view_t *setup,
+                   int64_t now_us, char *buf, int cap, const int *octo, int octo_n) {
+    return ble_event_ui_step(ui, sel, tool, modal, pill, lock, night, setup,
+                             now_us, buf, cap, octo, octo_n);
+}
 
 static void test_sound(int *fails);
 
@@ -62,38 +71,62 @@ int main(void) {
     /* ui snapshot line: first frame, quiet before 1 s, change emits, heartbeat */
     ble_event_ui_state_t ui = {0};
     setup_view_t sv = no_setup();
-    CHECK(ble_event_ui_step(&ui, -1, TOOL_HAND, "", false, false, false, &sv, 0, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, -1, TOOL_HAND, "", false, false, false, &sv, 0, got, sizeof got, NULL, 0) > 0,
           "ui first frame");
-    CHECK(!strcmp(got, "{\"t\":\"ui\",\"sel\":-1,\"tool\":0,\"modal\":\"\",\"pill\":0,\"lock\":0,\"night\":0,\"setup\":[-1,0,0,0,0,0,0,0]}\n"),
+    CHECK(!strcmp(got, "{\"t\":\"ui\",\"sel\":-1,\"tool\":0,\"modal\":\"\",\"pill\":0,\"lock\":0,\"night\":0,\"setup\":[-1,0,0,0,0,0,0,0],\"octo\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}\n"),
           "ui first frame line");
-    CHECK(ble_event_ui_step(&ui, -1, TOOL_HAND, "", false, false, false, &sv, 500000, got, sizeof got) == 0,
+    CHECK(ui_step(&ui, -1, TOOL_HAND, "", false, false, false, &sv, 500000, got, sizeof got, NULL, 0) == 0,
           "ui quiet before 1 s");
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_HAND, "", false, false, false, &sv, 600000, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, 3, TOOL_HAND, "", false, false, false, &sv, 600000, got, sizeof got, NULL, 0) > 0,
           "ui card open emits");
     CHECK(strstr(got, "\"sel\":3") != NULL, "ui frame carries sel=3");
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "", false, false, false, &sv, 700000, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "", false, false, false, &sv, 700000, got, sizeof got, NULL, 0) > 0,
           "ui tool switch emits");
     CHECK(strstr(got, "\"tool\":1") != NULL, "ui frame carries tool=1");
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 800000, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 800000, got, sizeof got, NULL, 0) > 0,
           "ui modal emits");
     CHECK(strstr(got, "\"modal\":\"give\"") != NULL, "ui frame carries modal give");
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 1800000, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 1800000, got, sizeof got, NULL, 0) > 0,
           "ui heartbeat at 1 s");
+
+    /* octopus mirror: 25 ints after the setup array; a non-zero octo re-sends,
+       the same octo is quiet, and NULL octo falls back to the zero array. */
+    int octo[OCTO_MIRROR_N] = {
+        1, 120, 1500, 2000, 3000, 600, 3400, 200, 350, 1, -1,
+        0, 0, 2, 0, 0, 0, 30, 50, 1, 10, 20, 30, 40, 60,
+    };
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 1800001, got, sizeof got, octo, OCTO_MIRROR_N) > 0,
+          "ui octo present emits");
+    CHECK(strstr(got, "\"octo\":[1,120,1500,2000,3000,600,3400,200,350,1,-1,0,0,2,0,0,0,30,50,1,10,20,30,40,60]") != NULL,
+          "ui frame carries the non-zero octo array");
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 1800002, got, sizeof got, octo, OCTO_MIRROR_N) == 0,
+          "ui quiet with the same octo");
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &sv, 1800003, got, sizeof got, NULL, 0) > 0,
+          "ui octo NULL re-sends the zero array");
+    CHECK(strstr(got, "\"octo\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]") != NULL,
+          "ui frame carries the zero octo array");
 
     /* setup view 变化立刻发，并带着 8 项数组；cap 不够不发、不推进状态 */
     setup_view_t v2 = no_setup();
     v2.page = 3; v2.slot = 1; v2.kbd = 2; v2.typed = 1; v2.kb_page = 1; v2.can_undo = 1; v2.st_axis = 2; v2.note_until_ms = 102500u;
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 1800001, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 1800004, got, sizeof got, octo, OCTO_MIRROR_N) > 0,
           "ui setup change emits");
     CHECK(strstr(got, "\"setup\":[3,1,2,1,1,1,2,102500]") != NULL, "ui frame carries the setup array");
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 1800002, got, sizeof got) == 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 1800005, got, sizeof got, octo, OCTO_MIRROR_N) == 0,
           "ui quiet after setup change");
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 2800002, got, sizeof got) > 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 2800005, got, sizeof got, octo, OCTO_MIRROR_N) > 0,
           "ui heartbeat carries setup");
     char tiny_ui[40] = "x";
-    CHECK(ble_event_ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 3800002, tiny_ui, sizeof tiny_ui) == 0,
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 3800005, tiny_ui, sizeof tiny_ui, octo, OCTO_MIRROR_N) == 0,
           "ui cap too small");
     CHECK(tiny_ui[0] == 0, "ui cap too small leaves empty");
+
+    /* short octo array: the missing tail pads to zeros, never a truncated line */
+    int short_octo[3] = {1, 120, 1500};
+    CHECK(ui_step(&ui, 3, TOOL_SPONGE, "give", false, false, false, &v2, 3800006, got, sizeof got, short_octo, 3) > 0,
+          "ui short octo emits");
+    CHECK(strstr(got, "\"octo\":[1,120,1500,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]") != NULL,
+          "ui short octo pads the tail to zeros");
 
     test_sound(&fails);
 

@@ -98,7 +98,8 @@ int ble_event_notice_step(ble_event_notice_state_t *st, const notice_t *nt,
 
 int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *modal,
                       bool pill, bool lock, bool night, const setup_view_t *setup,
-                      int64_t now_us, char *buf, int cap) {
+                      int64_t now_us, char *buf, int cap,
+                      const int *octo, int octo_n) {
     if (st == NULL) return 0;
     if (modal == NULL) modal = "";
 
@@ -106,18 +107,39 @@ int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *m
     if (setup) sv = *setup;
     else { memset(&sv, 0, sizeof sv); sv.page = -1; }
 
+    int oct[OCTO_MIRROR_N];
+    for (int i = 0; i < OCTO_MIRROR_N; i++) {
+        oct[i] = (octo != NULL && i < octo_n) ? octo[i] : 0;
+    }
+
     bool same = st->has_sent && st->sel == sel && st->tool == tool &&
                 st->pill == pill && st->lock == lock && st->night == night &&
                 st->modal && strcmp(st->modal, modal) == 0 &&
-                st->setup.page == sv.page && memcmp(&st->setup, &sv, sizeof sv) == 0;
+                st->setup.page == sv.page && memcmp(&st->setup, &sv, sizeof sv) == 0 &&
+                memcmp(st->octo, oct, sizeof oct) == 0;
     if (same && now_us - st->last_us < BLE_UI_HEARTBEAT_US) return 0;
 
+    /* prefix + existing setup array; the octo array is appended at the line end. */
     int wrote = snprintf(buf, (size_t)cap,
-        "{\"t\":\"ui\",\"sel\":%d,\"tool\":%d,\"modal\":\"%s\",\"pill\":%d,\"lock\":%d,\"night\":%d,\"setup\":[%d,%d,%d,%d,%d,%d,%d,%u]}\n",
+        "{\"t\":\"ui\",\"sel\":%d,\"tool\":%d,\"modal\":\"%s\",\"pill\":%d,\"lock\":%d,\"night\":%d,\"setup\":[%d,%d,%d,%d,%d,%d,%d,%u]",
         sel, tool, modal, pill ? 1 : 0, lock ? 1 : 0, night ? 1 : 0,
         sv.page, sv.slot, sv.kbd, sv.typed, sv.kb_page, sv.can_undo, sv.st_axis,
         (unsigned)sv.note_until_ms);
     if (wrote < 0 || wrote >= cap) { buf[0] = '\0'; return 0; }
+
+    int off = wrote;
+    int app = snprintf(buf + off, (size_t)cap - (size_t)off, ",\"octo\":[");
+    if (app < 0 || app >= cap - off) { buf[0] = '\0'; return 0; }
+    off += app;
+    for (int i = 0; i < OCTO_MIRROR_N; i++) {
+        int k = snprintf(buf + off, (size_t)cap - (size_t)off, "%s%d",
+                         i ? "," : "", oct[i]);
+        if (k < 0 || k >= cap - off) { buf[0] = '\0'; return 0; }
+        off += k;
+    }
+    int close = snprintf(buf + off, (size_t)cap - (size_t)off, "]}\n");
+    if (close < 0 || close >= cap - off) { buf[0] = '\0'; return 0; }
+    off += close;
 
     st->has_sent = true;
     st->sel = sel;
@@ -127,6 +149,7 @@ int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *m
     st->lock = lock;
     st->night = night;
     st->setup = sv;
+    memcpy(st->octo, oct, sizeof oct);
     st->last_us = now_us;
-    return wrote;
+    return off;
 }

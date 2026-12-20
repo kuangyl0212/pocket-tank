@@ -29,6 +29,7 @@
 #include "touch_ui.h"
 #include "pt_screen.h"
 #include "render.h"
+#include "octopus.h"
 
 static tank_t T;
 static int fails;
@@ -1149,6 +1150,75 @@ static int selftest_setup_slot(void) {
     return fails - start;
 }
 
+/* THE OCTOPUS MIRROR (2026-12-20, Task 2): the App mirrors the board's octopus
+   visible state over `evt ui`'s appended `octo` array. The mirror get/put must
+   round-trip the on/off body, pose, expression, dig/hide/den/lane/camo/raise
+   states; put(NULL) clears the board body, an on mirror paints its picture. */
+static int selftest_octo_mirror(void) {
+    int start = fails;
+    octo_mirror_t m, m2;
+    int v[OCTO_MIRROR_N], v2[OCTO_MIRROR_N];
+
+    /* fresh board: off, the neutral defaults */
+    octopus_mirror_get(&m);
+    CHECK(m.on == 0, "octo mirror: off board reports on=0");
+    CHECK(m.dir == 1, "octo mirror: default dir=1");
+    CHECK(m.den_item == -1, "octo mirror: default den_item=-1");
+    CHECK(m.droop == 100, "octo mirror: default droop=1 (x100)");
+
+    /* place a grown octopus through the engine; the mirror reads it back */
+    octopus_proto_set(1, 120, 150.0f, 300.0f, 60.0f, 340.0f);
+    octopus_mirror_get(&m);
+    CHECK(m.on == 1, "octo mirror: placed octopus reports on=1");
+    CHECK(m.growth == 120, "octo mirror: growth reads back");
+    CHECK(m.mode == 0, "octo mirror: at rest mode=0");
+    CHECK(abs(m.x - 1500) <= 1, "octo mirror: x reads back within 0.1 px");
+    CHECK(abs(m.floor - 3000) <= 1, "octo mirror: floor reads back within 0.1 px");
+
+    /* to_ints / from_ints round trip: the 25 wire ints are preserved */
+    octopus_mirror_to_ints(&m, v);
+    octopus_mirror_from_ints(v, &m2);
+    octopus_mirror_to_ints(&m2, v2);
+    for (int i = 0; i < OCTO_MIRROR_N; i++) CHECK(v[i] == v2[i], "octo mirror: ints round trip");
+
+    /* put(NULL) clears the body: proto off, no picture */
+    octopus_mirror_put(NULL);
+    CHECK(octopus_proto_on() == 0, "octo mirror: put(NULL) turns the body off");
+    CHECK(octopus_grid() == NULL, "octo mirror: off body paints no picture");
+
+    /* put an on mirror back: the picture is drawn and has body pixels */
+    octopus_mirror_put(&m);
+    CHECK(octopus_proto_on() == 1, "octo mirror: put(on) restores the body");
+    const octo_grid_t *g = octopus_grid();
+    CHECK(g != NULL, "octo mirror: on body paints a picture");
+    int body_px = 0;
+    if (g) {
+        for (int gy = 0; gy < g->h; gy++)
+            for (int gx = 0; gx < g->w; gx++)
+                body_px += g->part[gy * OCTO_GW + gx] != 0;
+    }
+    CHECK(body_px > 0, "octo mirror: on body has octopus pixels");
+
+    /* hidden / inside-den state from the wire: hide keeps the body alive but
+       unpainted; den_item / inn / den_d restore. */
+    int hid[OCTO_MIRROR_N] = {0};
+    hid[0] = 1; hid[1] = 120; hid[11] = 80; hid[12] = 70; hid[13] = 2; hid[16] = 1;
+    octopus_mirror_from_ints(hid, &m2);
+    octopus_mirror_put(&m2);
+    CHECK(octopus_proto_on() == 1, "octo mirror: hidden body stays on");
+    CHECK(octopus_grid() == NULL, "octo mirror: hidden body paints no picture");
+    CHECK(octopus_den_item() == 2, "octo mirror: den_item restores");
+
+    /* a JET pose restores its mode */
+    int jet[OCTO_MIRROR_N] = {0};
+    jet[0] = 1; jet[1] = 120; jet[9] = 3;
+    octopus_mirror_from_ints(jet, &m2);
+    octopus_mirror_put(&m2);
+    CHECK(octopus_mode() == 3, "octo mirror: jet mode restores");
+
+    return fails - start;
+}
+
 int selftest_ui_state(void) {
     fresh_tank();
     fails = 0;
@@ -1165,6 +1235,7 @@ int selftest_ui_state(void) {
     fails += selftest_setup_remote_finger();
     fails += selftest_lab_tube_finger();
     fails += selftest_setup_slot();
+    fails += selftest_octo_mirror();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

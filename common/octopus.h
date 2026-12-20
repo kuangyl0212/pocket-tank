@@ -61,3 +61,33 @@ float octopus_span(void);
 float octopus_inn(void);                         /* 0 out on the sand .. 1 inside its den */
 float octopus_y(void);
 int  octopus_mode(void);                        /* 0 rest, 1 crawl, 2 gather, 3 jet */
+
+/* ---- the App mirror (2026-12-20, Task 2): the board's visible octopus state
+   travels over `evt ui`'s appended `octo` array as 25 integers. The mirror
+   struct is the wire form, scaled by 10 (x/y/floor/xlo/xhi/theta/t) or 100
+   (inn/den_d/camo/raise/squeeze/puff/droop/tuck/blink); fields the engine has
+   no accessor for are read and restored directly in octopus.c. */
+#define OCTO_MIRROR_N 25
+typedef struct {
+    int on;
+    int growth;
+    int x, y, floor, xlo, xhi;       /* ×10 */
+    int theta;                       /* ×100 */
+    int t;                           /* ×10 */
+    int mode, dir;
+    int inn, den_d;                  /* ×100 */
+    int den_item;
+    int behind, lane, hide;
+    int camo, raise;                 /* ×100 */
+    int find_up;
+    int squeeze, puff, droop, tuck, blink;  /* ×100 */
+} octo_mirror_t;
+
+/* Read the live octopus into the mirror (neutral rest defaults while off). */
+void octopus_mirror_get(octo_mirror_t *m);
+/* Restore the mirrored octopus: NULL or !on clears the board body; an on
+   mirror applies its visible state to the static animal. */
+void octopus_mirror_put(const octo_mirror_t *m);
+/* Flatten / restore the 25 wire integers in the pinned order. */
+void octopus_mirror_to_ints(const octo_mirror_t *m, int *out);
+void octopus_mirror_from_ints(const int *in, octo_mirror_t *m);

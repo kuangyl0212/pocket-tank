@@ -852,3 +852,101 @@ const octo_grid_t *octopus_grid(void) {
     }
     return &O.g;
 }
+
+/* ---- the App mirror (2026-12-20, Task 2): the visible octopus state the phone
+   redraws. The wire form scales positions/angles by 10 and the 0..1 pose/
+   expression springs by 100; the on/off body itself clears through proto_set. */
+static int octo_f2i(float v) {
+    if (v < -32768.0f) v = -32768.0f;
+    if (v > 32767.0f) v = 32767.0f;
+    return (int)(v >= 0.0f ? v + 0.5f : v - 0.5f);
+}
+static float octo_i2f(int v) { return (float)v; }
+static int octo_clamp_mode(int m) { return m < 0 ? 0 : m > M_JET ? M_JET : m; }
+static float octo_clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+
+void octopus_mirror_get(octo_mirror_t *m) {
+    if (!m) return;
+    memset(m, 0, sizeof *m);
+    m->on = O.on;
+    m->growth = O.growth;
+    m->x = octo_f2i(O.x * 10.0f);
+    m->y = octo_f2i(O.y * 10.0f);
+    m->floor = octo_f2i(O.floor * 10.0f);
+    m->xlo = octo_f2i(O.xlo * 10.0f);
+    m->xhi = octo_f2i(O.xhi * 10.0f);
+    m->theta = octo_f2i(O.theta * 100.0f);
+    m->t = octo_f2i(O.t * 10.0f);
+    m->mode = O.mode;
+    m->dir = O.dir;
+    m->inn = octo_f2i(O.inn * 100.0f);
+    m->den_d = octo_f2i(O.den_d * 100.0f);
+    m->den_item = O.on ? O.den_item : -1;
+    m->behind = O.behind;
+    m->lane = O.lane;
+    m->hide = O.hide;
+    m->camo = octo_f2i(O.camo * 100.0f);
+    m->raise = octo_f2i(O.raise * 100.0f);
+    m->find_up = O.find > 0.0f ? 1 : 0;
+    m->squeeze = octo_f2i(O.squeeze * 100.0f);
+    m->puff = octo_f2i(O.puff * 100.0f);
+    m->droop = octo_f2i(O.droop * 100.0f);
+    m->tuck = octo_f2i(O.tuck * 100.0f);
+    m->blink = octo_f2i(O.blink * 100.0f);
+    /* neutral rest defaults while the board body is off */
+    if (!O.on) { m->dir = 1; m->den_item = -1; m->droop = 100; }
+}
+
+void octopus_mirror_put(const octo_mirror_t *m) {
+    if (!m || !m->on) { octopus_proto_set(0, 0, 0, 0, 0, 0); return; }
+    const int growth = m->growth < 0 ? 0 : m->growth > 255 ? 255 : m->growth;
+    const float xlo = octo_i2f(m->xlo) / 10.0f, xhi = octo_i2f(m->xhi) / 10.0f;
+    const float x = clampf(octo_i2f(m->x) / 10.0f, xlo, xhi);
+    if (!O.on || O.growth != growth) {
+        octopus_proto_set(1, growth, x, octo_i2f(m->floor) / 10.0f, xlo, xhi);
+    }
+    O.x = clampf(x, O.xlo, O.xhi);
+    O.y = octo_i2f(m->y) / 10.0f;
+    O.floor = octo_i2f(m->floor) / 10.0f;
+    O.xlo = xlo; O.xhi = xhi;
+    O.theta = octo_i2f(m->theta) / 100.0f;
+    O.t = octo_i2f(m->t) / 10.0f;
+    O.mode = octo_clamp_mode(m->mode);
+    O.dir = m->dir >= 0 ? 1 : -1;
+    O.inn = octo_clamp01(octo_i2f(m->inn) / 100.0f);
+    O.den_d = octo_clamp01(octo_i2f(m->den_d) / 100.0f);
+    O.den_item = m->den_item;
+    O.behind = m->behind; O.lane = m->lane; O.hide = m->hide;
+    O.camo = octo_clamp01(octo_i2f(m->camo) / 100.0f);
+    O.raise = octo_clamp01(octo_i2f(m->raise) / 100.0f);
+    O.find = m->find_up > 0 ? 1.0f : 0.0f;
+    O.squeeze = octo_clamp01(octo_i2f(m->squeeze) / 100.0f);
+    O.puff = octo_clamp01(octo_i2f(m->puff) / 100.0f);
+    O.droop = octo_clamp01(octo_i2f(m->droop) / 100.0f);
+    O.tuck = octo_clamp01(octo_i2f(m->tuck) / 100.0f);
+    O.blink = octo_clamp01(octo_i2f(m->blink) / 100.0f);
+    O.dirty = 1; O.built_t = -1;
+}
+
+void octopus_mirror_to_ints(const octo_mirror_t *m, int *out) {
+    if (!m || !out) return;
+    out[0] = m->on; out[1] = m->growth;
+    out[2] = m->x; out[3] = m->y; out[4] = m->floor; out[5] = m->xlo; out[6] = m->xhi;
+    out[7] = m->theta; out[8] = m->t; out[9] = m->mode; out[10] = m->dir;
+    out[11] = m->inn; out[12] = m->den_d; out[13] = m->den_item;
+    out[14] = m->behind; out[15] = m->lane; out[16] = m->hide;
+    out[17] = m->camo; out[18] = m->raise; out[19] = m->find_up;
+    out[20] = m->squeeze; out[21] = m->puff; out[22] = m->droop; out[23] = m->tuck; out[24] = m->blink;
+}
+
+void octopus_mirror_from_ints(const int *in, octo_mirror_t *m) {
+    if (!m || !in) return;
+    memset(m, 0, sizeof *m);
+    m->on = in[0] != 0; m->growth = in[1];
+    m->x = in[2]; m->y = in[3]; m->floor = in[4]; m->xlo = in[5]; m->xhi = in[6];
+    m->theta = in[7]; m->t = in[8]; m->mode = in[9]; m->dir = in[10];
+    m->inn = in[11]; m->den_d = in[12]; m->den_item = in[13];
+    m->behind = in[14]; m->lane = in[15]; m->hide = in[16];
+    m->camo = in[17]; m->raise = in[18]; m->find_up = in[19];
+    m->squeeze = in[20]; m->puff = in[21]; m->droop = in[22]; m->tuck = in[23]; m->blink = in[24];
+}
