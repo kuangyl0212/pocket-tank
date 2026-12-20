@@ -130,6 +130,11 @@ static int  d(const char *rest) {            /* the rest of the line, without th
     int err = UI_OK;
     return ui_state_dispatch(&T, rest, g_resp, sizeof g_resp, &g_page, &err);
 }
+/* dispatch on an explicit fixture tank (selftest_critter_shelve owns its own tank). */
+static int  ds(tank_t *t, const char *rest) {
+    int err = UI_OK;
+    return ui_state_dispatch(t, rest, g_resp, sizeof g_resp, &g_page, &err);
+}
 
 /* a well-formed object snapshot: opens and closes with braces, no leading clip. */
 static bool looks_json(const char *s) {
@@ -1242,6 +1247,71 @@ static int selftest_octo_mirror(void) {
     return fails - start;
 }
 
+/* Task 3 (Bug 3): a bought critter can be shelved; the appended `ui shop
+ * unshelve <id>` PUT BACK brings a shelved critter home; a water at the critter
+ * cap refuses with `full` and leaves the critter on the shelf. */
+static int selftest_critter_shelve(void) {
+    int start = fails;
+    static tank_t S;
+    char resp[MAX_RESP];
+
+    tank_init(&S, 20261220u);
+    S.sd_balance = 500;
+    S.sd_unlocks = SD_ITEM_SNAIL | SD_ITEM_SHRIMP;
+    ui_state_bind(&S);
+    ui_port_remote_reset();
+    setup_cancel(&S);
+
+    /* (1) shelve the snail: OK, it leaves the water, the shop row still reads
+     * owned (a shelved critter keeps its unlock). */
+    CHECK(ds(&S, "shop shelve 1") == UI_OK, "shelve snail ok");
+    CHECK(g_page == UI_PAGE_SHOP, "shelve refreshes the shop page");
+    CHECK(S.sd_shelved & SD_ITEM_SNAIL, "snail is on the shelf");
+    CHECK(!tank_crit_in(&S, SD_ITEM_SNAIL), "snail is out of the water");
+    ui_state_json(resp, sizeof resp, UI_PAGE_SHOP);
+    const char *snail = j_arr_obj(resp, "items", 1);
+    bool owned = false;
+    CHECK(snail && j_bool(snail, "owned", &owned) && owned, "snail row still owned");
+
+    /* (2) shelving twice: already on the shelf -> not_owned. */
+    CHECK(ds(&S, "shop shelve 1") == UI_ERR_NOT_OWNED, "shelve snail twice: not_owned");
+
+    /* (3) the shrimp shelves; a decor shelves (no regression); an unowned
+     * critter refuses; a critter can never be sold back. */
+    CHECK(ds(&S, "shop shelve 5") == UI_OK, "shelve shrimp ok");
+    S.sd_unlocks |= SD_ITEM_PLANT;
+    CHECK(ds(&S, "shop shelve 0") == UI_OK, "shelve plant ok (decor no regression)");
+    CHECK(ds(&S, "shop shelve 10") == UI_ERR_NOT_OWNED, "shelve unowned crab: not_owned");
+    long bal_before = S.sd_balance;
+    CHECK(ds(&S, "shop sell 1") == UI_ERR_NOT_OWNED, "sell snail: not_owned");
+    CHECK(S.sd_balance == bal_before, "critter sell left the wallet whole");
+
+    /* (4) PUT BACK the snail: OK, it returns to the water; a second PUT BACK
+     * refuses; a critter still has no placement page; non-critter unshelve
+     * refuses; an unowned critter refuses. */
+    CHECK(ds(&S, "shop unshelve 1") == UI_OK, "unshelve snail ok");
+    CHECK(!(S.sd_shelved & SD_ITEM_SNAIL), "snail left the shelf");
+    CHECK(tank_crit_in(&S, SD_ITEM_SNAIL), "snail is back in the water");
+    CHECK(ds(&S, "shop unshelve 1") == UI_ERR_NOT_OWNED, "unshelve snail twice: not_owned");
+    CHECK(ds(&S, "setup begin place 1") == UI_ERR_BAD_ARG, "critter still has no placement page");
+    CHECK(ds(&S, "shop unshelve 0") == UI_ERR_BAD_ARG, "unshelve a decor: bad_arg");
+    CHECK(ds(&S, "shop unshelve 7") == UI_ERR_NOT_OWNED, "unshelve unowned seahorse: not_owned");
+
+    /* (5) full water: shrimp back in; the other four critters unlocked; the
+     * snail shelved fills the tank; PUT BACK refuses FULL, the snail stays on
+     * the shelf, the error token is `full`. */
+    CHECK(ds(&S, "shop unshelve 5") == UI_OK, "unshelve shrimp ok");
+    S.sd_unlocks |= SD_ITEM_URCHIN | SD_ITEM_SEAHORSE | SD_ITEM_CRAB | SD_ITEM_OCTOPUS;
+    CHECK(ds(&S, "shop shelve 1") == UI_OK, "shelve snail ok (full tank)");
+    CHECK(!tank_crit_room(&S), "the water is at the critter cap");
+    int rc = ds(&S, "shop unshelve 1");
+    CHECK(rc == UI_ERR_FULL, "unshelve at the cap: full");
+    CHECK(!strcmp(ui_err_token(UI_ERR_FULL), "full"), "err token: full");
+    CHECK(S.sd_shelved & SD_ITEM_SNAIL, "snail stays shelved on full");
+    CHECK(!tank_crit_in(&S, SD_ITEM_SNAIL), "snail stays out of the water on full");
+    return fails - start;
+}
+
 int selftest_ui_state(void) {
     fresh_tank();
     fails = 0;
@@ -1259,6 +1329,7 @@ int selftest_ui_state(void) {
     fails += selftest_lab_tube_finger();
     fails += selftest_setup_slot();
     fails += selftest_octo_mirror();
+    fails += selftest_critter_shelve();
     if (fails) {
         printf("%d ui-state check(s) FAILED\n", fails);
         return 1;

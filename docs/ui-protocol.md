@@ -73,7 +73,8 @@ right column; a rejected action leaves the tank whole.
 | `ui breed pair <a> <b>`               | `a`,`b` slots 0..`n_fish-1`, `a` ≠ `b`               | pair the two fish (`SD_PRICE_PAIR` paid); gate: both home, adult, unpaired, a free slot | `shop` | `bad_arg`, `not_owned`, `short` |
 | `ui breed unpair`                     | —                                                   | break the current pair; the pairing fee is refunded          | `shop`     | `bad_arg`                 |
 | `ui shop sell <id>`                  | `id` 0..`SD_ITEM_COUNT-1` (13); decor owned          | sell back an owned decor piece (20%)                         | `shop`     | `bad_arg`, `not_owned`    |
-| `ui shop shelve <id>`                 | `id` 0..`SD_ITEM_COUNT-1` (13); decor in the tank    | shelf a decor piece currently in the water                   | `shop`     | `bad_arg`, `not_owned`    |
+| `ui shop shelve <id>`                 | `id` 0..`SD_ITEM_COUNT-1` (13); a decor or critter in the water | shelf a decor piece or critter currently in the water        | `shop`     | `bad_arg`, `not_owned`    |
+| `ui shop unshelve <id>`               | `id` 0..`SD_ITEM_COUNT-1` (13); a critter on the shelf | PUT BACK a shelved critter into the water (critter-only; a decor uses `setup begin place`) | `shop` | `bad_arg`, `not_owned`, `full` |
 | `ui sell <slot>`                     | `slot` 0..`n_fish-1`; fish sellable                 | sell the fish at `slot`                                      | `card`     | `bad_arg`, `not_owned`    |
 
 ### Settings verbs
@@ -238,6 +239,7 @@ half-applies and never crashes.
 | `not_owned`  | 4    | nothing sellable in that slot / already owned        |
 | `busy`       | 5    | no setup flow up for that wizard action              |
 | `big`        | 6    | the snapshot did not fit the 2 KB envelope; no body was emitted |
+| `full`       | 7    | the water is at the critter cap (`CRIT_CAP`); a PUT BACK was refused, the critter stays on the shelf |
 
 Numeric arguments are parsed strictly: `buy xyz` is `bad_arg`, not a buy of
 item 0. A missing required argument (the command is present but its operand is

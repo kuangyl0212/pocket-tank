@@ -569,13 +569,23 @@ static int act_shop(tank_t *t, const char *arg, char *out, size_t cap,
     long id;
     if (!strict_int(val, &id) || id < 0 || id >= SD_ITEM_COUNT) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
 
+    const uint32_t bit = SD_ITEMS[(int)id].bit;
+    const bool crit = (bit & SD_CRIT_BITS) != 0;
+
     if (!strcmp(sub, "sell")) {
         /* validate before the deal: a critter / a piece not owned leaves the wallet whole */
         if (!tank_decor_owned(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
         if (!progression_sell(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
     } else if (!strcmp(sub, "shelve")) {
-        if (!tank_decor_in(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        const bool in = crit ? tank_crit_in(t, bit) : tank_decor_in(t, (int)id);
+        if (!in) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
         if (!progression_shelve(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+    } else if (!strcmp(sub, "unshelve")) {
+        /* PUT BACK, critters only: a decor has its own placement wizard. */
+        if (!crit) { *err = UI_ERR_BAD_ARG; return UI_ERR_BAD_ARG; }
+        if (!(t->sd_unlocks & bit) || !(t->sd_shelved & bit)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
+        if (!tank_crit_room(t)) { *err = UI_ERR_FULL; return UI_ERR_FULL; }
+        if (!progression_unshelve(t, (int)id)) { *err = UI_ERR_NOT_OWNED; return UI_ERR_NOT_OWNED; }
     } else {
         *err = UI_ERR_BAD_CMD; return UI_ERR_BAD_CMD;
     }
@@ -845,6 +855,7 @@ const char *ui_err_token(int code) {
         case UI_ERR_NOT_OWNED: return "not_owned";
         case UI_ERR_BUSY:      return "busy";
         case UI_ERR_BIG:       return "big";
+        case UI_ERR_FULL:      return "full";
         default:               return "bad_cmd";
     }
 }

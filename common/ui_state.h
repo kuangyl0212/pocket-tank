@@ -47,7 +47,8 @@ enum {
     UI_ERR_SHORT,     /* not enough sand dollars */
     UI_ERR_NOT_OWNED, /* nothing sellable in that slot */
     UI_ERR_BUSY,      /* no setup flow up for that wizard action */
-    UI_ERR_BIG        /* the snapshot did not fit the 2 KB envelope */
+    UI_ERR_BIG,       /* the snapshot did not fit the 2 KB envelope */
+    UI_ERR_FULL       /* the water is at the critter cap: PUT BACK refused */
 };
 
 #define UI_RESP_CAP 2048  /* per-response JSON ceiling (bytes, NUL excluded) */
@@ -119,7 +120,7 @@ int  ui_port_take_action(void);
 
 /* `which` token in the reply framing: setup | shop | settings | card | tank. */
 const char *ui_page_name(int which);
-/* stable error token: bad_cmd | bad_arg | short | not_owned | busy | big. */
+/* stable error token: bad_cmd | bad_arg | short | not_owned | busy | big | full. */
 const char *ui_err_token(int code);
 
 #endif
