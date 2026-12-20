@@ -135,7 +135,7 @@ wizard's finger down / move / lift, `tap` is one quick press + release, and
 
 - hit:   `{"hit":1,"act":<code>,"btn":"<name>"}` — `code` is one of the
   `TOUCH_UI_*` action codes in `common/touch_ui.h`; `btn` is the stable button
-  symbol (`give` `tool` `next` `nav` `shelve` `name` `collect` `card` `coin`),
+  symbol (`give` `tool` `next` `nav` `shelve` `name` `collect` `card` `coin` `breed`),
   omitted when the action carries no button identity
 - spent: `{"hit":0,"r":"spent"}` — the press was eaten by the 0.2 s opening-tap
   double-tap guard (DEPORT / SHELVE / NAME)
@@ -177,7 +177,7 @@ line is emitted once when any field changes and then on a 1 s heartbeat while
 unchanged; it is quiet otherwise:
 
 ```
-{"t":"ui","sel":<int>,"tool":<int>,"modal":"<id>","pill":0|1,"lock":0|1,"night":0|1,"setup":[<page>,<slot>,<kbd>,<typed>,<kb_page>,<can_undo>,<st_axis>,<note_until_ms>],"octo":[<25 ints>]}\n
+{"t":"ui","sel":<int>,"tool":<int>,"modal":"<id>","pill":0|1,"lock":0|1,"night":0|1,"setup":[<page>,<slot>,<kbd>,<typed>,<kb_page>,<can_undo>,<st_axis>,<note_until_ms>],"octo":[<25 ints>],"breed":[<6 ints>]}\n
 ```
 
 | Field   | Meaning                                                        |
@@ -190,6 +190,7 @@ unchanged; it is quiet otherwise:
 | `night` | night mode on                                                  |
 | `setup` | the first-run wizard state as eight integers `[page, slot, kbd, typed, kb_page, can_undo, st_axis, note_until_ms]`, matching `setup_view_t` in `common/setup.h`. All eight are integers. `page = -1` means there is currently no wizard page to mirror; `slot` is the wizard's active name slot (0 while no page is up); the other fields mirror the keyboard mode, typed-over flag, letter page, undo availability, held stretch axis and the tank-clock deadline for the "SAME AS ITS BODY" note (`0` = off). |
 | `octo`  | the octopus mirror as 25 integers appended after `setup`. The order is `[on, growth, x, y, floor, xlo, xhi, theta, t, mode, dir, inn, den_d, den_item, behind, lane, hide, camo, raise, find_up, squeeze, puff, droop, tuck, blink]`. Positions/angles `x/y/floor/xlo/xhi/theta/t` are scaled ×10; `inn/den_d/camo/raise/squeeze/puff/droop/tuck/blink` are ×100; `on`/`behind`/`lane`/`hide`/`find_up` are 0/1; `mode` is `0` rest, `1` crawl, `2` gather, `3` jet; `dir` is `-1`/`+1`; `den_item` is `-1` when none. The array is always present (all zeros while the board body is off); an older phone ignoring it keeps reading the fields above it unchanged. |
+| `breed` | the breeding tool's glass state as 6 integers appended after `octo`: `[on, set, a, pa, pb, say]`. `on`/`set`/`say` are 0/1; `a`/`pa`/`pb` are the paired fish uids carried as `int` two's-complement bits (large uids read negative; parse as unsigned). The array is always present (all zeros while the breeding flow is off); an older firmware omits the field, which the App treats as all zeros. |
 
 The `setup` and `octo` arrays ride the same emission rule as the other fields: the line is
 sent once the wizard or octopus state changes and then on the 1 s heartbeat while

@@ -584,19 +584,22 @@ void ble_bridge_poll(tank_t *t) {
        heartbeat while unchanged; the rest is quiet. 门控同 STAT：BLE 订阅者或
        Wi-Fi READY 二者其一。 */
     if (ble_event_stream_on(s_evt_notify, net_remote_active())) {
-        char line[320];
+        static char s_ui_evt_line[BLE_UI_EVENT_CAP];
         const char *modal = render_give_modal_step(t) != RENDER_GM_OFF ? "give" : "";
         setup_view_t sv; setup_view_get(&sv);
         octo_mirror_t mirror;
         octopus_mirror_get(&mirror);
         int octo[OCTO_MIRROR_N];
         octopus_mirror_to_ints(&mirror, octo);
+        int breed[BREED_MIRROR_N];
+        render_breed_mirror_get(t, breed, BREED_MIRROR_N);
         const int len = ble_event_ui_step(&s_evt_ui, touch_port_selected(), t->tool, modal,
                         touch_port_battery(), touch_port_touch_lock(), t->night, &sv,
-                        esp_timer_get_time(), line, (int)sizeof line, octo, OCTO_MIRROR_N);
+                        esp_timer_get_time(), s_ui_evt_line, (int)sizeof s_ui_evt_line,
+                        octo, OCTO_MIRROR_N, breed, BREED_MIRROR_N);
         if (len > 0) {
-            if (net_remote_active()) remote_evt_reply(line, len);
-            else notify_handle(s_evt_handle, line, len);
+            if (net_remote_active()) remote_evt_reply(s_ui_evt_line, len);
+            else notify_handle(s_evt_handle, s_ui_evt_line, len);
         }
     }
 

@@ -14,6 +14,13 @@
 #include "notice.h"
 #include "setup.h"
 #include "octopus.h"
+#include "render.h"
+
+/* Worst-case `evt ui` line. Adversarial all-INT32_MIN recipe measures 499 bytes
+   + NUL (prefix+setup ~115 + octo 25×11 digits + 24 commas 299 + breed 83 +
+   `}\n` 2); the plan's narrow-uid budget was 468. Cap insufficient: buf[0] =
+   '\0', return 0, no state advance. */
+#define BLE_UI_EVENT_CAP 512
 
 /* 返回写入字节数（不含 NUL），cap 不够返回 0 且 buf[0] = 0 */
 int ble_event_sd(char *buf, int cap, int n);
@@ -56,16 +63,20 @@ typedef struct {
     bool night;
     setup_view_t setup;
     int octo[OCTO_MIRROR_N];
+    int breed[BREED_MIRROR_N];
     int64_t last_us;
 } ble_event_ui_state_t;
 
 /* 纯状态机:返回 > 0 = buf 里有一条要发的行;0 = 不发(cap 不足或未变化,状态不推进).
  * 任一字段变化立刻发;同一状态每 1_000_000 us 心跳一次. `octo` 是 25 个八爪鱼镜像
- * 整数(见 octopus.h octo_mirror_t);NULL 或不足 25 个时尾部补 0,相同状态比较纳入 octo. */
+ * 整数(见 octopus.h octo_mirror_t);`breed` 是 6 个育种镜像整数 `[on,set,a,pa,pb,say]`
+ * (on/set/say 0|1;a/pa/pb 是 uint32 uid 的 int 位型);NULL 或不足 6 个时尾部补 0,
+ * 相同状态比较纳入 breed. */
 int ble_event_ui_step(ble_event_ui_state_t *st, int sel, int tool, const char *modal,
                        bool pill, bool lock, bool night, const setup_view_t *setup,
                        int64_t now_us, char *buf, int cap,
-                       const int *octo, int octo_n);
+                       const int *octo, int octo_n,
+                       const int *breed, int breed_n);
 
 /* EVT（notice / ui）什么时候推：BLE 有订阅者，或 Wi-Fi TCP 处于 READY。
  * STAT 用的就是这条口径（ble_bridge.c:536）。 */
